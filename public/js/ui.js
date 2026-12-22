@@ -61,6 +61,9 @@ function getStockProductFamily(input) {
     skuPattern: input.dataset.stockPattern || "",
     nameTerms: input.dataset.stockName ? input.dataset.stockName.split("|") : [],
     requireName: input.dataset.stockRequireName === "true",
+    presentations: input.dataset.stockPresentations
+      ? input.dataset.stockPresentations.split(",").map(presentation => presentation.trim().toUpperCase())
+      : [],
     excludeNameTerms: input.dataset.stockExcludeName ? input.dataset.stockExcludeName.split("|") : []
   };
 }
@@ -68,6 +71,7 @@ function getStockProductFamily(input) {
 function matchesStockProductFamily(row, family) {
   const sku = String(row.SKU || "").toUpperCase().replace(/\s+/g, "");
   const productName = norm(row.Producto || "");
+  const presentation = STOCK_PRESENTATION_SUFFIXES.find(suffix => sku.endsWith(suffix));
   if (productName.includes("oferta")) return false;
 
   const matchesSku = family.skuPattern
@@ -77,6 +81,7 @@ function matchesStockProductFamily(row, family) {
 
   return matchesSku &&
     (!(family.requireName || hasAmbiguousPrefix) || family.nameTerms.every(term => productName.includes(term))) &&
+    (!family.presentations.length || family.presentations.includes(presentation)) &&
     !family.excludeNameTerms.some(term => productName.includes(term));
 }
 
@@ -226,10 +231,12 @@ function selectPreviousOrderProducts() {
   applyFilterAndSearch();
 
   const sucursal = state.inventoryOrigin || state.sucursalActiva || "Jiquilisco";
-  const previousOrder = getPedidoAnteriorSet(sucursal);
+  const previousOrder = getPedidoAnteriorSet(sucursal, state.selectedProveedor);
   const previousSKUs = new Set(Array.from(previousOrder.keys(), normalizeSku));
   const selectionState = getBulkSelectionState();
-  selectionState.selectedSKUs = (state.filtered || [])
+  let rowsForProvider = Array.isArray(state.filtered) ? [...state.filtered] : [];
+  if (state.selectedProveedor) rowsForProvider = getRowsBySelectedProveedor(rowsForProvider);
+  selectionState.selectedSKUs = rowsForProvider
     .filter(row => previousSKUs.has(normalizeSku(row.SKU)))
     .map(row => row.SKU);
 
@@ -308,6 +315,16 @@ async function bulkDeleteSelectedProducts() {
 
 // Función para verificar si un producto está en su mínimo o por debajo de él.
 // Esto solo se usa para filtros visuales; la matemática del pedido depende del máximo.
+function getRowsBySelectedProveedor(rows = state.rows) {
+  const proveedorSeleccionado = String(state.selectedProveedor || "").trim();
+  if (!proveedorSeleccionado) return [...(rows || [])];
+  return (rows || []).filter(row =>
+    getProveedoresDelRow(row).some(proveedor =>
+      norm(proveedor) === norm(proveedorSeleccionado)
+    )
+  );
+}
+
 function isProductoEnMinimo(producto) {
   const minimo = producto.Minimo;
   const inventario = producto.Inventario;
@@ -323,6 +340,7 @@ function recalcularTotalPorFiltroInventario() {
   if (!state.rows || state.rows.length === 0) return 0;
   
   let productosParaPedido = state.rows.filter(r => r.PedidoSugerido > 0);
+  productosParaPedido = getRowsBySelectedProveedor(productosParaPedido);
   
   productosParaPedido = productosParaPedido.filter(r => {
     const inventario = r.Inventario;
@@ -332,7 +350,7 @@ function recalcularTotalPorFiltroInventario() {
       return inventario === 0;
     }
     if (!window.inventoryPedidoFilter.includeZero && window.inventoryPedidoFilter.includeAtMin) {
-      return estaEnMinimo && inventario > 0;
+      return estaEnMinimo;
     }
     return true;
   });
@@ -385,7 +403,7 @@ function setInventoryPedidoFilter(value) {
   
   let mensaje = "";
   if (value === "zero") mensaje = "🔴 Mostrando solo productos con inventario = 0";
-  else if (value === "atMin") mensaje = "🟡 Mostrando solo productos con inventario en su mínimo (excluye 0)";
+  else if (value === "atMin") mensaje = "🟡 Mostrando productos en mínimo, incluido inventario = 0";
   else if (value === "both") mensaje = "🟠 Mostrando todos los productos con inventario menor al máximo";
   else mensaje = "📊 Mostrando todos los productos con inventario menor al máximo";
   
@@ -402,11 +420,11 @@ function getProductosParaExportar() {
 
   // 1. OBTENER TODOS LOS PRODUCTOS QUE LA APP MARCA COMO "PEDIDO"
   let productosParaExportar = state.rows.filter(r => r.PedidoSugerido > 0);
+  productosParaExportar = getRowsBySelectedProveedor(productosParaExportar);
 
   // 2. APLICAR EL FILTRO DE INVENTARIO SELECCIONADO (Opcional)
   if (state.activeFilter === "pedido" && window.inventoryPedidoFilter) {
     productosParaExportar = productosParaExportar.filter(r => {
-      if (r._manual === true) return true;
       const inventario = r.Inventario;
       const estaEnMinimo = isProductoEnMinimo(r);
 
@@ -414,7 +432,7 @@ function getProductosParaExportar() {
         return inventario === 0;
       }
       if (!window.inventoryPedidoFilter.includeZero && window.inventoryPedidoFilter.includeAtMin) {
-        return estaEnMinimo && inventario > 0;
+        return estaEnMinimo;
       }
       return true;
     });
@@ -493,6 +511,8 @@ function renderTableDynamic(data, filterType) {
       { key: "Producto", label: "Producto", sortable: false },
       { key: "Inventario", label: "Inventario", sortable: true },
       { key: "PedidoSugerido", label: "Cantidad a pedir", sortable: false },
+      { key: "Minimo", label: "Min", sortable: true },
+      { key: "Maximo", label: "Max", sortable: true },
       { key: "CostoUnitario", label: "Costo Un.", sortable: true },
       { key: "CostoTotal", label: "Costo total", sortable: true },
       { key: "AgregarPedido", label: "Acción", sortable: false }
@@ -645,17 +665,30 @@ function renderTableDynamic(data, filterType) {
   const startIndex = (window.reportPageState.currentPage - 1) * window.reportPageState.pageSize;
   const paginatedData = sortedData.slice(startIndex, startIndex + window.reportPageState.pageSize);
   const sucursalActual = state.inventoryOrigin || state.sucursalActiva || "Jiquilisco";
+  const sucursalMemoria = state.pedidoMemoriaPorSucursal?.[sucursalActual];
+  const proveedorActual = String(state.selectedProveedor || "").trim();
+  const memoriaProveedorExacta = proveedorActual && sucursalMemoria?.proveedores
+    ? Object.entries(sucursalMemoria.proveedores).find(([proveedor]) =>
+        norm(proveedor) === norm(proveedorActual)
+      )?.[1]
+    : null;
+  const memoriaProveedor = memoriaProveedorExacta
+    || (proveedorActual && typeof getMemoriaHeredadaDeProveedor === "function"
+      ? getMemoriaHeredadaDeProveedor(sucursalMemoria, sucursalActual, proveedorActual).memoria
+      : sucursalMemoria);
   const pedidoAnteriorDetalles = new Map(
-    getPedidoMemoriaItems(state.pedidoMemoriaPorSucursal?.[sucursalActual])
-      .map(item => [item.sku, item])
+    getPedidoMemoriaItems(memoriaProveedor)
+      .map(item => [normalizeSku(item.sku), item])
   );
 
   tbody.innerHTML = paginatedData.map(r => {
     let estadoClass = "";
     let estadoTexto = "";
     const sucursal = state.inventoryOrigin || state.sucursalActiva || "Jiquilisco";
-    const pedidoAnteriorSet = typeof getPedidoAnteriorSet === "function" ? getPedidoAnteriorSet(sucursal) : new Map();
-    const skuNormalizado = String(r.SKU || "").trim().toUpperCase();
+    const pedidoAnteriorSet = typeof getPedidoAnteriorSet === "function"
+      ? getPedidoAnteriorSet(sucursal, state.selectedProveedor)
+      : new Map();
+    const skuNormalizado = normalizeSku(r.SKU);
     const fueEnPedidoAnterior = pedidoAnteriorSet.has(skuNormalizado);
     const cantidadAnterior = fueEnPedidoAnterior ? Number(pedidoAnteriorSet.get(skuNormalizado)) || 0 : 0;
     
@@ -722,8 +755,8 @@ function renderTableDynamic(data, filterType) {
         if (fueEnPedidoAnterior) {
           const cantidadTexto = cantidadAnterior > 0 ? ` (${cantidadAnterior})` : "";
           const detalleAnterior = pedidoAnteriorDetalles.get(skuNormalizado);
-          const fechaTexto = detalleAnterior ? ` · ${formatPedidoDate(detalleAnterior.fecha)}` : "";
-          displayValue = `${baseValue} <span style="margin-left:6px; color:var(--warning); font-size:11px; font-weight:bold;" title="Fecha del último pedido: ${escapeHtml(formatPedidoDate(detalleAnterior?.fecha))}">↩️ anterior${cantidadTexto}${escapeHtml(fechaTexto)}</span>`;
+          const fechaTexto = detalleAnterior ? ` · ${formatPedidoDate(detalleAnterior.fecha, true)}` : "";
+          displayValue = `${baseValue} <span style="margin-left:6px; color:var(--warning); font-size:11px; font-weight:bold;" title="Fecha del último pedido: ${escapeHtml(formatPedidoDate(detalleAnterior?.fecha, true))}">↩️ anterior${cantidadTexto}${escapeHtml(fechaTexto)}</span>`;
         } else {
           displayValue = baseValue;
         }
@@ -996,6 +1029,13 @@ function handlePedidoSugeridoChange(event) {
   } else {
     const value = Math.max(0, parseInt(input.value, 10) || 0);
     row.PedidoSugerido = value;
+    if (row.TransferenciasEntrantes?.length && row._pedidoOriginalTraslado !== undefined) {
+      const cantidadTrasladada = row.TransferenciasEntrantes.reduce(
+        (total, transferencia) => total + (Number(transferencia.cantidad) || 0),
+        0
+      );
+      row._pedidoOriginalTraslado = value + cantidadTrasladada;
+    }
     row.CostoTotal = (row.CostoUnitario && row.CostoUnitario !== null && row.CostoUnitario > 0) ? value * row.CostoUnitario : "";
 
     if (value > 0) {
@@ -1043,6 +1083,15 @@ function addStockProductToPedido(sku) {
 
   if (!state.rows.includes(row)) state.rows.push(row);
   row._manual = true;
+  if (state.selectedProveedor) {
+    row.Proveedor = state.selectedProveedor;
+    row.Proveedores = [
+      ...getProveedoresDelRow(row).filter(proveedor =>
+        norm(proveedor) !== norm(state.selectedProveedor)
+      ),
+      state.selectedProveedor
+    ];
+  }
   if (state.excludedSKUs?.length) {
     state.excludedSKUs = state.excludedSKUs.filter(item => normalizeSku(item) !== normalizeSku(sku));
   }
@@ -1092,6 +1141,8 @@ function applyFilterAndSearch() {
     if (sampleRules) console.log(`🐞 Debug UI - sample SKUs with Min/Max: ${sampleRules}`);
   } catch(e) { console.warn('🐞 Debug UI logging failed', e); }
 
+  filtered = getRowsBySelectedProveedor(filtered);
+
   if (currentFilter === "stockproducts" && window.stockProductFilter.active) {
     const families = window.stockProductFilter.families;
     const presentations = window.stockProductFilter.presentations;
@@ -1104,7 +1155,10 @@ function applyFilterAndSearch() {
   } else if (currentFilter === "pedido" || currentFilter === "pedir") {
     // ==================== FILTRO DE PEDIDO (NUEVA LÓGICA) ====================
     filtered = filtered.filter(r => {
-      if (r.PedidoSugerido <= 0 && r.PedidoSugerido !== "") return false;
+      const pedidoSugerido = r.PedidoSugerido === null || r.PedidoSugerido === undefined || r.PedidoSugerido === ""
+        ? null
+        : Number(r.PedidoSugerido);
+      if (!Number.isFinite(pedidoSugerido) || pedidoSugerido <= 0) return false;
 
       const inventario = r.Inventario;
       const estaEnMinimo = isProductoEnMinimo(r);
@@ -1113,7 +1167,7 @@ function applyFilterAndSearch() {
         return inventario === 0;
       }
       if (!window.inventoryPedidoFilter.includeZero && window.inventoryPedidoFilter.includeAtMin) {
-        return estaEnMinimo && inventario > 0;
+        return estaEnMinimo;
       }
       return true;
     });
@@ -1183,6 +1237,16 @@ function applyFilterAndSearch() {
     else if (currentFilter === "ok") filterText = `✅ Productos dentro del rango (${filtered.length} de ${state.rows.length})`;
     else if (currentFilter === "zero") filterText = `🔴 Productos sin stock (${filtered.length} de ${state.rows.length})`;
     filterInfo.textContent = filterText;
+  }
+
+  const activeInventory = state.inventariosPorSucursal?.[state.inventoryOrigin];
+  if (activeInventory) {
+    activeInventory.rows = state.rows.map(row => ({ ...row }));
+    activeInventory.excludedSKUs = [...(state.excludedSKUs || [])];
+    if (!state.cargandoInventarios) {
+      if (typeof renderProveedorSelector === "function") renderProveedorSelector();
+      if (typeof renderReplenishmentDashboard === "function") renderReplenishmentDashboard();
+    }
   }
 }
 
@@ -1471,6 +1535,15 @@ async function addProductToPedido() {
   // marcado como manual.
 
   if (existingRow) {
+    if (state.selectedProveedor) {
+      existingRow.Proveedor = state.selectedProveedor;
+      existingRow.Proveedores = [
+        ...getProveedoresDelRow(existingRow).filter(proveedor =>
+          norm(proveedor) !== norm(state.selectedProveedor)
+        ),
+        state.selectedProveedor
+      ];
+    }
     const inventarioReal = inventarioDesdeArchivo !== null
       ? inventarioDesdeArchivo
       : (existingRow.Inventario !== undefined && existingRow.Inventario !== null && existingRow.Inventario !== ""
@@ -1497,6 +1570,8 @@ async function addProductToPedido() {
       SKU: sku.toUpperCase(),
       Producto: producto,
       Inventario: inventarioDesdeArchivo !== null ? inventarioDesdeArchivo : 0,
+      Proveedor: state.selectedProveedor || "",
+      Proveedores: state.selectedProveedor ? [state.selectedProveedor] : [],
       CostoUnitario: precio,
       Minimo: state.adminRules[sku]?.minimo ?? 0,
       Maximo: state.adminRules[sku]?.maximo ?? cantidad,

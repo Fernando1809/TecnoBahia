@@ -6,7 +6,13 @@ const state = {
   rawJson: [],
   columnMap: null,
   adminRules: {},
-  // Reglas de mínimos/máximos separadas por sucursal (Jiquilisco / Usulután)
+  sucursales: ["Jiquilisco", "Usulután"],
+  inventariosPorSucursal: {},
+  sucursalDashboard: "all",
+  proveedorDashboard: "",
+  vistaReabastecimiento: "proveedores",
+  cargandoInventarios: false,
+  // Reglas de mínimos/máximos separadas por sucursal.
   adminRulesPorSucursal: { "Jiquilisco": {}, "Usulután": {} },
   sucursalActiva: null,
   // Metadata (fecha/nombre de archivo) del último import de reglas, por sucursal
@@ -29,6 +35,8 @@ const state = {
   // SKUs que el usuario eliminó manualmente de la tabla (bulkDeleteSelectedProducts).
   // recalculateRows() los respeta en cada recálculo para que no reaparezcan.
   excludedSKUs: [],
+  selectedProveedor: "",
+  proveedorOptions: [],
   currentView: "report",
   darkMode: false,
   bulkSelection: {

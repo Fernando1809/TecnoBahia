@@ -420,6 +420,7 @@ export type GenerarParams = {
   promociones: Promocion[];
   plantilla: PlantillaState;
   plantilla2?: PlantillaState | null;
+  plantillaHer?: PlantillaState | null;
   periodoDesde?: string; // YYYY-MM-DD (opcional: se deduce de las ventas)
   periodoHasta?: string; // YYYY-MM-DD (opcional: se deduce de las ventas)
   descargar?: boolean; // si false, solo devuelve el blob y la vista previa
@@ -460,6 +461,13 @@ export type PromocionErronea = {
   motivo: string;
 };
 export type DetalleDescuentoCDP = {
+  documento: string;
+  fecha: string;
+  cliente: string;
+  producto: string;
+  cantidad: number;
+};
+export type DetalleDescuentoHER = {
   documento: string;
   fecha: string;
   cliente: string;
@@ -510,6 +518,8 @@ export type Indicadores = {
   detalleItemsConfirmadosCDP: DetalleDescuentoCDP[];
   totalItemsDescuentoCDP: number;
   detalleDescuentosCDP: DetalleDescuentoCDP[];
+  totalCantidadDescuentoHER: number;
+  detalleDescuentosHER: DetalleDescuentoHER[];
   totalItemsConPromocion: number;
   totalItemsPromocionErroneos: number;
   // Total general de promociones registradas = válidas + inválidas
@@ -634,6 +644,7 @@ export type GenerarResultado = {
   resumen: ResumenItem[];
   indicadores: Indicadores;
   priceOffPendientes: PriceOffPendiente[];
+  reporteHERIncluido: boolean;
 };
 
 
@@ -646,6 +657,7 @@ export async function generarReporte(p: GenerarParams): Promise<GenerarResultado
     promociones,
     plantilla,
     plantilla2,
+    plantillaHer,
     descargar = true,
   } = p;
 
@@ -662,6 +674,26 @@ export async function generarReporte(p: GenerarParams): Promise<GenerarResultado
     const estado = String(r["Estado"] ?? r["estado"] ?? "").toLowerCase().trim();
     return estado === "confirmada";
   });
+
+  const ordenHERPorDocumento = new Map<
+    string,
+    { codigo: string; nombre: string }
+  >();
+  for (const orden of ordenesConfirmadas) {
+    const codigo = String(orden["Codigo clie"] ?? orden["Codigo cliente"] ?? "")
+      .trim()
+      .toUpperCase()
+      .replace(/\s+/g, "");
+    if (!/^HER\d{2}$/.test(codigo)) continue;
+    const documento = String(
+      orden["Numero de factura"] ?? orden["Número de factura"] ?? "",
+    ).trim();
+    if (!documento) continue;
+    ordenHERPorDocumento.set(documento, {
+      codigo,
+      nombre: nombreClienteDeFila(orden),
+    });
+  }
 
   // 2. VALIDACIÓN CDP
   const ordenesCDP = ordenesConfirmadas.filter((r) => {
@@ -704,6 +736,28 @@ export async function generarReporte(p: GenerarParams): Promise<GenerarResultado
       categorias: categoria,
     };
   });
+
+  const parsearPrecioLista = (value: unknown): number | null => {
+    const candidatos = String(value ?? "")
+      .split(/[,;|\n\r]+/)
+      .map((parte) => parte.trim())
+      .filter((parte) => parte && !parte.includes(":"));
+    for (const candidato of candidatos) {
+      const limpio = candidato.replace(/[^0-9,.-]/g, "");
+      const normalizado = limpio.includes(".")
+        ? limpio.replace(/,/g, "")
+        : limpio.replace(",", ".");
+      const precio = Number(normalizado);
+      if (Number.isFinite(precio) && precio >= 0) return precio;
+    }
+    return null;
+  };
+  const precioListaPorSku = new Map<string, number>();
+  for (const prod of productosData) {
+    const sku = String(prod["sku"] ?? prod["SKU"] ?? "").trim().toUpperCase();
+    const precio = parsearPrecioLista(prod["precio"] ?? prod["Precio"]);
+    if (sku && precio !== null) precioListaPorSku.set(sku, precio);
+  }
 
   // 3b. CDP SKUS necesita el flag — lo calculamos aquí en JS aparte
   const todosSkusConFlag = todosSkus.map((x) => ({
@@ -751,6 +805,26 @@ export async function generarReporte(p: GenerarParams): Promise<GenerarResultado
       "tipo de cdp": extraerTipoCDP(codigoCDP),
     });
   }
+
+  const ventasHER = viConfirmadas.flatMap((venta) => {
+    const documento = String(venta["Número de"] ?? "").trim();
+    const orden = ordenHERPorDocumento.get(documento);
+    if (!orden) return [];
+    const sku = String(venta["SKU"] ?? "").trim();
+    const precioVenta = Number(venta["Precio"]) || 0;
+    const precioLista = precioListaPorSku.get(sku.toUpperCase()) ?? precioVenta;
+    return [{
+      documento,
+      fecha: String(venta["fecha completa"] ?? ""),
+      codigoCliente: orden.codigo,
+      socia: orden.nombre,
+      sku,
+      producto: String(venta["Item"] ?? ""),
+      cantidad: Number(venta["Cantidad"]) || 0,
+      precioLista,
+      descuento: Math.round(precioLista * 0.1 * 100) / 100,
+    }];
+  });
 
   // 6. DATOS FILTRADOS (para la plantilla)
   const datosFiltrados = viConfirmadas.filter(
@@ -1002,6 +1076,7 @@ export async function generarReporte(p: GenerarParams): Promise<GenerarResultado
   const hojasPlantilla2: string[] = [];
   // Hoja final del reporte de promociones (se conserva en el archivo exportado)
   let wsProm: ExcelJS.Worksheet | null = null;
+  let wsHer: ExcelJS.Worksheet | null = null;
   let detallePromocionesAplicadas: DetallePromocion[] = [];
   let totalItemsConPromocion = 0;
   let totalItemsPromocionErroneos = 0;
@@ -1715,13 +1790,138 @@ export async function generarReporte(p: GenerarParams): Promise<GenerarResultado
     }
   }
 
-  // 9. DEJAR SOLO LAS DOS PLANTILLAS LLENAS Y ESCRIBIR EL ARCHIVO
-  // Las hojas de trabajo (VENTAS_*, v_i_confirmadas, todos_skus, INFO, copias de
-  // la plantilla 2) solo sirven para el cálculo: se eliminan antes de exportar.
+  if (ventasHER.length) {
+    if (!plantillaHer) throw new Error("No se pudo cargar la plantilla de Descuentos HER.");
+
+    const wbHer = new ExcelJS.Workbook();
+    await wbHer.xlsx.load(plantillaHer.buffer);
+    const wsHerOrigen = wbHer.getWorksheet(plantillaHer.nombre) ?? wbHer.worksheets[0];
+    if (!wsHerOrigen) throw new Error("La plantilla de Descuentos HER no contiene hojas.");
+
+    let nombreHojaHer = wsHerOrigen.name.substring(0, 31);
+    let sufijoHer = 1;
+    while (wb.getWorksheet(nombreHojaHer)) {
+      nombreHojaHer = (`Descuentos_HER_${++sufijoHer}`).substring(0, 31);
+    }
+    wsHer = wb.addWorksheet(nombreHojaHer);
+
+    wsHerOrigen.eachRow({ includeEmpty: true }, (row, rowNumber) => {
+      const target = wsHer!.getRow(rowNumber);
+      if (row.height) target.height = row.height;
+      row.eachCell({ includeEmpty: true }, (cell, columnNumber) => {
+        const targetCell = target.getCell(columnNumber);
+        const value = cell.value;
+        targetCell.value = value && typeof value === "object"
+          ? JSON.parse(JSON.stringify(value)) as ExcelJS.CellValue
+          : value as ExcelJS.CellValue;
+        if (cell.style) targetCell.style = JSON.parse(JSON.stringify(cell.style));
+      });
+      target.commit();
+    });
+    wsHerOrigen.columns?.forEach((column, index) => {
+      if (column?.width) wsHer!.getColumn(index + 1).width = column.width;
+    });
+    const merges = (wsHerOrigen as unknown as { model?: { merges?: string[] } }).model?.merges;
+    if (merges) {
+      for (const merge of merges) {
+        try {
+          wsHer.mergeCells(merge);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+
+    let filaEncabezadoHer = 4;
+    for (let r = 1; r <= Math.min(20, wsHer.rowCount); r++) {
+      const valores: string[] = [];
+      wsHer.getRow(r).eachCell({ includeEmpty: true }, (cell) => {
+        valores.push(normEnc(String(cell.value ?? "")));
+      });
+      const texto = valores.join("|");
+      if (texto.includes("numerodedocumento") && texto.includes("codigodeclienta")) {
+        filaEncabezadoHer = r;
+        break;
+      }
+    }
+    const encabezadosHer = wsHer.getRow(filaEncabezadoHer);
+    const findHerColumn = (header: string, fallback: number) => {
+      for (let c = 1; c <= wsHer!.columnCount; c++) {
+        if (normEnc(String(encabezadosHer.getCell(c).value ?? "")) === header) return c;
+      }
+      return fallback;
+    };
+    const colHer = {
+      documento: findHerColumn("numerodedocumento", 1),
+      fecha: findHerColumn("fecha", 2),
+      codigo: findHerColumn("codigodeclienta", 3),
+      socia: findHerColumn("sociaher", 4),
+      sku: findHerColumn("sku", 5),
+      producto: findHerColumn("producto", 6),
+      cantidad: findHerColumn("cantidad", 7),
+      precioLista: findHerColumn("psmlista", 8),
+      descuento: findHerColumn("10descuentocompartido", 9),
+    };
+    const filaInicioHer = filaEncabezadoHer + 1;
+    const filaModelo = wsHerOrigen.getRow(filaInicioHer);
+
+    for (let r = filaInicioHer; r <= Math.max(wsHer.rowCount, filaInicioHer + ventasHER.length - 1); r++) {
+      const row = wsHer.getRow(r);
+      row.eachCell({ includeEmpty: true }, (cell) => { cell.value = null; });
+      if (r > filaModelo.number) {
+        row.height = filaModelo.height;
+        for (let c = 1; c <= wsHer.columnCount; c++) {
+          const modelCell = filaModelo.getCell(c);
+          if (modelCell.style) row.getCell(c).style = JSON.parse(JSON.stringify(modelCell.style));
+        }
+      }
+    }
+
+    wsHer.getCell("B3").value =
+      periodoDesde && periodoHasta ? formatearPeriodo(periodoDesde, periodoHasta) : "";
+
+    ventasHER.forEach((venta, index) => {
+      const numeroFila = filaInicioHer + index;
+      const row = wsHer!.getRow(numeroFila);
+      const fecha = /^(\d{4})-(\d{2})-(\d{2})/.exec(venta.fecha);
+      const celdaFecha = row.getCell(colHer.fecha);
+      if (fecha) {
+        celdaFecha.value = new Date(Date.UTC(Number(fecha[1]), Number(fecha[2]) - 1, Number(fecha[3])));
+        celdaFecha.numFmt = "dd/mm/yyyy";
+      }
+      row.getCell(colHer.documento).value = venta.documento;
+      row.getCell(colHer.codigo).value = venta.codigoCliente;
+      row.getCell(colHer.socia).value = venta.socia;
+      row.getCell(colHer.sku).value = venta.sku;
+      row.getCell(colHer.producto).value = venta.producto;
+      row.getCell(colHer.cantidad).value = venta.cantidad;
+      row.getCell(colHer.precioLista).value = venta.precioLista;
+      row.getCell(colHer.descuento).value = venta.descuento;
+
+      for (let c = 1; c <= wsHer!.columnCount; c++) {
+        const modelValue = filaModelo.getCell(c).value;
+        if (!modelValue || typeof modelValue !== "object" || !("formula" in modelValue)) continue;
+        const formula = String(modelValue.formula).replace(
+          /(\$?[A-Z]{1,3})(\$?)(\d+)/g,
+          (reference, column: string, rowLock: string, referencedRow: string) =>
+            Number(referencedRow) === filaInicioHer && rowLock !== "$"
+              ? `${column}${rowLock}${numeroFila}`
+              : reference,
+        );
+        row.getCell(c).value = { formula };
+      }
+      row.commit();
+    });
+    wb.calcProperties.fullCalcOnLoad = true;
+  }
+
+  // 9. DEJAR SOLO LAS PLANTILLAS LLENAS Y ESCRIBIR EL ARCHIVO
+  // Las hojas de trabajo (VENTAS_*, v_i_confirmadas, todos_skus, INFO y copias
+  // de las plantillas) solo sirven para el cálculo: se eliminan antes de exportar.
   wsPlantilla.name = "Reporte CDP";
   if (wsProm) wsProm.name = "Reporte_Prom";
   for (const ws of [...wb.worksheets]) {
-    if (ws !== wsPlantilla && ws !== wsProm) wb.removeWorksheet(ws.id);
+    if (ws !== wsPlantilla && ws !== wsProm && ws !== wsHer) wb.removeWorksheet(ws.id);
   }
 
   // Nombre del archivo: conserva los nombres de las promociones, pero elimina
@@ -2031,10 +2231,22 @@ export async function generarReporte(p: GenerarParams): Promise<GenerarResultado
   );
   const detalleItemsConfirmadosCDP = itemsConfirmadosCDP.map(detalleFilaCDP);
   const detalleDescuentosCDP = datosFiltrados.map(detalleFilaCDP);
+  const detalleDescuentosHER = ventasHER.map((venta) => ({
+    documento: venta.documento,
+    fecha: fechaTxt(venta.fecha),
+    cliente: [venta.codigoCliente, venta.socia].filter(Boolean).join(" — "),
+    producto: [venta.sku, venta.producto].filter(Boolean).join(" — "),
+    cantidad: venta.cantidad,
+  }));
+  const totalCantidadDescuentoHER = ventasHER.reduce(
+    (total, venta) => total + venta.cantidad,
+    0,
+  );
 
   return {
     totalFiltrados: datosFiltrados.length,
     priceOffPendientes,
+    reporteHERIncluido: ventasHER.length > 0,
     archivoNombre,
     resumen,
 
@@ -2059,6 +2271,8 @@ export async function generarReporte(p: GenerarParams): Promise<GenerarResultado
       detalleItemsConfirmadosCDP,
       totalItemsDescuentoCDP: datosFiltrados.length,
       detalleDescuentosCDP,
+      totalCantidadDescuentoHER,
+      detalleDescuentosHER,
       totalItemsConPromocion,
       totalItemsPromocionErroneos,
       totalPromocionesRegistradas: totalItemsConPromocion + totalItemsPromocionErroneos,

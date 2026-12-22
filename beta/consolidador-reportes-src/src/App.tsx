@@ -25,6 +25,7 @@ import {
 } from "@/lib/consolidador";
 import { plantillaCdp } from "@/assets/plantillaCdp";
 import { plantillaProm } from "@/assets/plantillaProm";
+import plantillaHerUrl from "@/assets/plantillaHer.xlsx?url";
 import { logoTb } from "@/assets/logoTb";
 import { logoSw } from "@/assets/logoSw";
 
@@ -58,6 +59,7 @@ function BotonTema() {
 
 
 type Estado = { msg: string; tipo: "success" | "error" | "info" } | null;
+type ResultadoHER = { incluido: boolean; cantidad: number; registros: number };
 
 export default function App({ onSignOut }: { onSignOut: () => void }) {
   const [menuAbierto, setMenuAbierto] = useState(false);
@@ -67,6 +69,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const [productos, setProductos] = useState<Row[]>([]);
   const [plantilla, setPlantilla] = useState<PlantillaState | null>(null);
   const [plantilla2, setPlantilla2] = useState<PlantillaState | null>(null);
+  const [plantillaHer, setPlantillaHer] = useState<PlantillaState | null>(null);
   const [plantillasError, setPlantillasError] = useState(false);
   const [promos, setPromos] = useState<Promocion[]>([]);
   const [nombrePromo, setNombrePromo] = useState("");
@@ -84,6 +87,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   const [kpiAbierto, setKpiAbierto] = useState<string | null>(null);
   // Pop-up de vigencia de promociones (activas / vencidas según la fecha de hoy)
   const [verVigencia, setVerVigencia] = useState(false);
+  const [avisoHER, setAvisoHER] = useState<ResultadoHER | null>(null);
   const [ofertasPendientes, setOfertasPendientes] = useState<PriceOffPendiente[] | null>(null);
 
   const refArchivos = useRef<HTMLInputElement>(null);
@@ -112,13 +116,15 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     let vivo = true;
     (async () => {
       try {
-        const [p1, p2] = await Promise.all([
+        const [p1, p2, pHer] = await Promise.all([
           leerPlantillaDesdeUrl(plantillaCdp, "plantilla-cdp.xlsx"),
           leerPlantillaDesdeUrl(plantillaProm, "plantilla-promociones.xlsx"),
+          leerPlantillaDesdeUrl(plantillaHerUrl, "DESCUENTOS HER.xlsx"),
         ]);
         if (!vivo) return;
         setPlantilla(p1);
         setPlantilla2(p2);
+        setPlantillaHer(pHer);
       } catch (e) {
         console.error(e);
         if (vivo) setPlantillasError(true);
@@ -233,6 +239,8 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     setPromos([]);
     setDetectados({});
     setResultado(null);
+    setAvisoHER(null);
+    setVerVigencia(false);
     [refArchivos, refTxt].forEach((r) => {
       if (r.current) r.current.value = "";
     });
@@ -247,7 +255,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
       msg("Faltan archivos obligatorios", "error");
       return;
     }
-    if (!plantilla) {
+    if (!plantilla || !plantillaHer) {
       msg("Las plantillas aún no terminan de cargar", "error");
       return;
     }
@@ -271,7 +279,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
   };
 
   const ejecutarGeneracion = (priceOffDecisiones?: Record<string, boolean>) => {
-    if (!plantilla) return;
+    if (!plantilla || !plantillaHer) return;
     setRevisionNoCDP(null);
     setOfertasPendientes(null);
     setGenerando(true);
@@ -284,6 +292,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
           promociones: promos,
           plantilla,
           plantilla2,
+          plantillaHer,
           descargar: false,
           priceOffDecisiones,
         });
@@ -293,11 +302,15 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
           setOfertasPendientes(r.priceOffPendientes);
           return;
         }
-        // Mostrar automáticamente la vigencia de las promociones al terminar
-        // la generación (sin que el usuario tenga que pulsar el botón).
-        if (promos.length > 0) setVerVigencia(true);
+        setAvisoHER({
+          incluido: r.reporteHERIncluido,
+          cantidad: r.indicadores.totalCantidadDescuentoHER,
+          registros: r.indicadores.detalleDescuentosHER.length,
+        });
         msg(
-          `Reporte generado: ${r.totalFiltrados} registros en plantilla y ${r.hojas.length} hojas.`,
+          `Reporte generado: ${r.totalFiltrados} registros en plantilla y ${r.hojas.length} hojas.${
+            r.reporteHERIncluido ? "" : " No hay ventas a HER por lo que no se generó el reporte."
+          }`,
           "success",
         );
       } catch (e) {
@@ -316,7 +329,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
     msg(`${resultado.archivoNombre} descargado`, "success");
   };
 
-  const puedeGenerar = Boolean(items.length && ordenes.length && productos.length && plantilla);
+  const puedeGenerar = Boolean(items.length && ordenes.length && productos.length && plantilla && plantillaHer);
   const ind = resultado?.indicadores;
 
   return (
@@ -395,7 +408,8 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
         {/* Indicadores clave: agrupados en columnas; el detalle se abre en pop up */}
         <section>
           <SectionTitle>Indicadores clave</SectionTitle>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-5">
+          <div className="overflow-x-auto pb-2">
+            <div className="grid min-w-[960px] grid-cols-6 gap-4">
             <KpiGrupo titulo="Órdenes">
               <Kpi
                 label="Total de registros de órdenes"
@@ -468,6 +482,14 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
               />
             </KpiGrupo>
 
+            <KpiGrupo titulo="Reporte Desc. HER">
+              <Kpi
+                label="Unidades con Desc. HER"
+                value={ind?.totalCantidadDescuentoHER}
+                onClick={() => setKpiAbierto("descuentos-her")}
+              />
+            </KpiGrupo>
+
             <KpiGrupo titulo="Reporte Prom">
               <Kpi
                 label="Total de promociones registradas"
@@ -485,6 +507,7 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
                 onClick={() => setKpiAbierto("promociones-invalidas")}
               />
             </KpiGrupo>
+            </div>
           </div>
           {!resultado && (
             <p className="mt-3 text-xs text-muted-foreground">
@@ -628,12 +651,12 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
               <span className="text-destructive">
                 No se pudieron cargar las plantillas integradas. Recargue la página.
               </span>
-            ) : plantilla && plantilla2 ? (
+            ) : plantilla && plantilla2 && plantillaHer ? (
               <>
                 Plantillas integradas listas:{" "}
                 <span className="text-foreground">Reporte CDP</span> y{" "}
-                <span className="text-foreground">Reporte Promociones</span>. No requieren carga
-                manual.
+                <span className="text-foreground">Reporte Promociones</span> y{" "}
+                <span className="text-foreground">Descuentos HER</span>. No requieren carga manual.
               </>
             ) : (
               "Cargando plantillas integradas…"
@@ -706,6 +729,16 @@ export default function App({ onSignOut }: { onSignOut: () => void }) {
 
       {verVigencia && (
         <ModalVigencia promos={promos} onCerrar={() => setVerVigencia(false)} />
+      )}
+
+      {avisoHER && (
+        <ModalAvisoHER
+          resultado={avisoHER}
+          onCerrar={() => {
+            setAvisoHER(null);
+            if (promos.length > 0) setVerVigencia(true);
+          }}
+        />
       )}
 
       {kpiAbierto && ind && (
@@ -1360,6 +1393,23 @@ function ModalKpi({
         />
       ),
     },
+    "descuentos-her": {
+      titulo: "Unidades con Desc. HER",
+      valor: ind.totalCantidadDescuentoHER,
+      cuerpo: (
+        <Tabla
+          columnas={["N.º de documento", "Fecha", "Cliente", "Producto", "Cantidad"]}
+          filas={ind.detalleDescuentosHER.map((d) => [
+            d.documento,
+            d.fecha,
+            d.cliente,
+            d.producto,
+            d.cantidad.toLocaleString("es-SV"),
+          ])}
+          vacio="Sin ventas con descuento HER."
+        />
+      ),
+    },
   };
 
   const info = conf[id];
@@ -1381,6 +1431,42 @@ function ModalKpi({
         </button>
       </div>
       <div className="mt-4">{info.cuerpo}</div>
+    </Overlay>
+  );
+}
+
+function ModalAvisoHER({
+  resultado,
+  onCerrar,
+}: {
+  resultado: ResultadoHER;
+  onCerrar: () => void;
+}) {
+  return (
+    <Overlay>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h2
+            className={
+              "text-sm font-medium " +
+              (resultado.incluido ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground")
+            }
+          >
+            {resultado.incluido ? "Sí hubo descuentos HER" : "No hubo descuentos HER"}
+          </h2>
+          <p className="mt-2 text-xs text-muted-foreground">
+            {resultado.incluido
+              ? `Se encontraron ${resultado.registros.toLocaleString("es-SV")} registros, con un total de ${resultado.cantidad.toLocaleString("es-SV")} unidades. La hoja de Descuentos HER fue incluida en el reporte.`
+              : "No se encontraron ventas a clientes HERXX; la hoja de Descuentos HER no se incluyó en el reporte."}
+          </p>
+        </div>
+        <button
+          onClick={onCerrar}
+          className="rounded-md border border-border px-3 py-1.5 text-xs font-medium"
+        >
+          Continuar
+        </button>
+      </div>
     </Overlay>
   );
 }

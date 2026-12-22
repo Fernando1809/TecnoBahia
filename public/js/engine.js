@@ -12,30 +12,45 @@ function parseSheetWithAutoHeader(sheet) {
   let skuCol = -1;
   let productCol = -1;
   let inventoryCol = -1;
+  let supplierCol = -1;
 
-  // 1) Buscar fila que contenga exactamente 'codigo' y 'existencia' (coincidencia exacta, no subcadenas)
-  for (let i = 0; i < Math.min(rows.length, 15); i++) {
+  const skuHeaderNames = ["codigo", "cod", "sku", "item", "articulo"];
+  const inventoryHeaderNames = ["existencia", "stock", "inventario", "disponible", "saldo", "cantidad"];
+  const productHeaderNames = ["nombre", "producto", "descripcion", "descripción"];
+  const supplierHeaderNames = ["proveedor", "supplier"];
+
+  // Buscar encabezados reales en todo el archivo. No limitar a la primera
+  // parte ni exigir nombres escritos exactamente como la exportación original.
+  for (let i = 0; i < rows.length; i++) {
     const row = rows[i] || [];
     const normalized = row.map(cell => norm(String(cell || "")));
-    const hasCodigoExact = normalized.some(cell => cell === 'codigo');
-    const hasExistenciaExact = normalized.some(cell => cell === 'existencia');
-    if (hasCodigoExact && hasExistenciaExact) {
+    const skuIndex = normalized.findIndex(cell =>
+      skuHeaderNames.includes(cell) || skuHeaderNames.some(name => cell.startsWith(name))
+    );
+    const inventoryIndex = normalized.findIndex(cell =>
+      inventoryHeaderNames.includes(cell) || inventoryHeaderNames.some(name => cell.startsWith(name))
+    );
+    if (skuIndex >= 0 && inventoryIndex >= 0) {
       headerRowIndex = i;
       headerFound = true;
       const headerRow = row;
       for (let c = 0; c < headerRow.length; c++) {
         const cell = norm(String(headerRow[c] || ""));
-        if (skuCol === -1 && cell === 'codigo') {
+        if (skuCol === -1 && (skuHeaderNames.includes(cell) || skuHeaderNames.some(name => cell.startsWith(name)))) {
           skuCol = c;
           console.log(`✅ Columna SKU encontrada en índice ${c}: ${headerRow[c]}`);
         }
-        if (productCol === -1 && (cell === 'nombre' || cell === 'producto' || cell === 'descripcion')) {
+        if (productCol === -1 && (productHeaderNames.includes(cell) || productHeaderNames.some(name => cell.startsWith(name)))) {
           productCol = c;
           console.log(`✅ Columna producto encontrada en índice ${c}: ${headerRow[c]}`);
         }
-        if (inventoryCol === -1 && cell === 'existencia') {
+        if (inventoryCol === -1 && (inventoryHeaderNames.includes(cell) || inventoryHeaderNames.some(name => cell.startsWith(name)))) {
           inventoryCol = c;
           console.log(`✅ Columna inventario encontrada en índice ${c}: ${headerRow[c]}`);
+        }
+        if (supplierCol === -1 && (supplierHeaderNames.includes(cell) || supplierHeaderNames.some(name => cell.startsWith(name)))) {
+          supplierCol = c;
+          console.log(`✅ Columna proveedor encontrada en índice ${c}: ${headerRow[c]}`);
         }
       }
       break;
@@ -62,6 +77,10 @@ function parseSheetWithAutoHeader(sheet) {
           inventoryCol = c;
           console.log(`⚠️ Fallback: columna inventario encontrada en índice ${c}: ${headerRow[c]}`);
         }
+        if (supplierCol === -1 && (cell === "proveedor" || cell === "supplier")) {
+          supplierCol = c;
+          console.log(`⚠️ Fallback: columna proveedor encontrada en índice ${c}: ${headerRow[c]}`);
+        }
       }
       console.log('⚠️ No se detectó encabezado exacto; usando fila 5 como fallback (índice 4)');
     } else {
@@ -77,7 +96,8 @@ function parseSheetWithAutoHeader(sheet) {
   const finalMap = {
     SKU: skuCol,
     Producto: productCol,
-    Inventario: inventoryCol
+    Inventario: inventoryCol,
+    Proveedor: supplierCol
   };
   
   state.columnMap = finalMap;
@@ -173,6 +193,15 @@ function recalculateRows() {
     return;
   }
 
+  if (state.inventoryOrigin && state.sucursalActiva
+      && norm(state.inventoryOrigin) !== norm(state.sucursalActiva)) {
+    console.log("⏭️ Recalculo omitido: las reglas activas no corresponden a la sucursal del inventario mostrado.");
+    updateMetrics(state.rows || []);
+    if (typeof applyFilterAndSearch === "function") applyFilterAndSearch();
+    if (typeof updateExportButtonState === "function") updateExportButtonState();
+    return;
+  }
+
   // GUARDAR PRODUCTOS MANUALES ANTES DE RECALCULAR
   const manualProducts = (state.rows || []).filter(r => r._manual === true);
   console.log("📦 Productos manuales a preservar:", manualProducts.length);
@@ -220,13 +249,24 @@ function recalculateRows() {
 
       if (inventario < 0) inventario = 0;
 
+      const proveedorInventario = map.Proveedor >= 0 && r[map.Proveedor] !== undefined && r[map.Proveedor] !== null
+        ? String(r[map.Proveedor]).trim()
+        : "";
+      const proveedorNormalizado = proveedorInventario
+        ? proveedorInventario
+        : "Sin proveedor";
       if (!agrupar[skuKey]) {
         agrupar[skuKey] = {
           sku: sku.toUpperCase(),
           skuKey: skuKey,
           producto: productoInventario,
-          inventario: 0
+          inventario: 0,
+          proveedor: proveedorNormalizado,
+          proveedores: [proveedorNormalizado]
         };
+      }
+      if (!agrupar[skuKey].proveedores.some(proveedor => norm(proveedor) === norm(proveedorNormalizado))) {
+        agrupar[skuKey].proveedores.push(proveedorNormalizado);
       }
       agrupar[skuKey].inventario += inventario;
     }
@@ -289,23 +329,27 @@ function recalculateRows() {
     agruparConPrecio[skuKey] = agrupar[skuKey];
   });
 
-  // También incluir SKUs con reglas completas pero sin inventario
+  // También incluir todos los SKUs con reglas completas pero sin inventario.
+  // La ausencia del SKU en el Excel significa existencia real 0.
   if (state.adminRules && Object.keys(state.adminRules).length > 0) {
     Object.keys(state.adminRules).forEach(sku => {
       const skuKey = normalizeSku(sku);
       const regla = state.adminRules[sku] || {};
-      const hasMin = regla && regla.minimo !== undefined && regla.minimo !== "" && regla.minimo !== null && Number.isFinite(Number(regla.minimo));
-      const hasMax = regla && regla.maximo !== undefined && regla.maximo !== "" && regla.maximo !== null && Number.isFinite(Number(regla.maximo));
-      const hasAnyRule = hasMin || hasMax;
+      const minimo = toNumOrNull(regla.minimo);
+      const maximo = toNumOrNull(regla.maximo);
+      const tieneMinimoYMaximo = minimo !== null && minimo >= 0
+        && maximo !== null && maximo > 0;
 
-      if (hasAnyRule) {
+      if (tieneMinimoYMaximo) {
         if (!agruparConPrecio[skuKey]) {
           let producto = nombresMap[skuKey] || state.adminRules[sku]?.producto || "";
           agruparConPrecio[skuKey] = {
             sku: sku.toUpperCase(),
             skuKey: skuKey,
             producto: producto || "Sin nombre",
-            inventario: 0
+            inventario: 0,
+            proveedor: "Sin proveedor",
+            proveedores: ["Sin proveedor"]
           };
           console.log(`📦 Producto con regla min/max (sin inventario) incluido: ${sku}`);
         }
@@ -341,6 +385,8 @@ function recalculateRows() {
       SKU: item.sku,
       Producto: nombreFinal,
       Inventario: item.inventario,
+      Proveedor: item.proveedor || "",
+      Proveedores: item.proveedores || [],
       CostoUnitario: precioConIva,
       Minimo: reglaItem.minimo ?? "",
       Maximo: reglaItem.maximo ?? "",
@@ -462,12 +508,20 @@ function recalculateRows() {
 
   console.log("📊 Total rows final (con manuales):", state.rows.length);
 
+  const activeInventory = state.inventariosPorSucursal?.[state.inventoryOrigin];
+  if (activeInventory) {
+    activeInventory.rows = state.rows.map(row => ({ ...row }));
+    activeInventory.excludedSKUs = [...(state.excludedSKUs || [])];
+  }
+  if (typeof applyTransferRecommendations === "function") {
+    applyTransferRecommendations();
+  }
+
   updateMetrics(state.rows);
 
   if (typeof applyFilterAndSearch === "function") {
     applyFilterAndSearch();
   }
-
   if (typeof updateExportButtonState === "function") {
     updateExportButtonState();
     console.log("🔘 Botón actualizado, productos con pedido:", state.rows.filter(r => r.PedidoSugerido > 0).length);
@@ -475,6 +529,9 @@ function recalculateRows() {
 }
 
 function updateMetrics(rows) {
+  rows = typeof getRowsBySelectedProveedor === "function"
+    ? getRowsBySelectedProveedor(rows)
+    : rows;
   const total = rows.length;
   
   // Para el contador de "Con pedido" usamos el filtro de inventario si está activo
@@ -496,7 +553,7 @@ function updateMetrics(rows) {
       if (!window.inventoryPedidoFilter.includeZero && !window.inventoryPedidoFilter.includeAtMin) return true;
       if (window.inventoryPedidoFilter.includeZero && window.inventoryPedidoFilter.includeAtMin) return true;
       if (window.inventoryPedidoFilter.includeZero && inventario === 0) return true;
-      if (window.inventoryPedidoFilter.includeAtMin && estaEnMinimo && inventario > 0) return true;
+      if (window.inventoryPedidoFilter.includeAtMin && estaEnMinimo) return true;
       return false;
     }).length;
   } else {

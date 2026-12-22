@@ -320,19 +320,24 @@ async function logoutAdmin() {
 // SECCIÓN 3: REGLAS DE STOCK (KOLO) - VERSIÓN OPTIMIZADA
 // ============================================================
 
-const SUCURSALES = ["Jiquilisco", "Usulután"];
+const SUCURSALES_INICIALES = ["Jiquilisco", "Usulután"];
 
 /**
- * Carga desde Firestore las reglas de mínimos/máximos de AMBAS sucursales
- * (cada una vive en su propio documento: adminRules_jiquilisco / adminRules_usulutan)
- * y activa la sucursal correspondiente en state.adminRules.
+ * Carga desde Firestore las reglas de mínimos y máximos de todas las sucursales registradas.
  */
 async function loadRules() {
   try {
     state.adminRulesPorSucursal = state.adminRulesPorSucursal || {};
     state.reglasMeta = state.reglasMeta || {};
+    const sucursalesConfig = await firestoreGetDocData("sucursales_config");
+    const sucursalesGuardadas = Array.isArray(sucursalesConfig.sucursales)
+      ? sucursalesConfig.sucursales.map(nombre => String(nombre || "").trim()).filter(Boolean)
+      : [];
+    state.sucursales = Array.from(new Map(
+      [...SUCURSALES_INICIALES, ...sucursalesGuardadas].map(nombre => [norm(nombre), nombre])
+    ).values());
 
-    for (const sucursal of SUCURSALES) {
+    for (const sucursal of state.sucursales) {
       const slug = slugSucursal(sucursal);
       const data = await firestoreGetDocData(`adminRules_${slug}`);
       if (data.chunked === true) {
@@ -357,7 +362,7 @@ async function loadRules() {
 
     // Migración: si hay reglas antiguas (una sola bolsa, sin separar por sucursal) y las
     // nuevas todavía están vacías, las movemos a Jiquilisco por defecto para no perder datos.
-    const totalNuevas = SUCURSALES.reduce((acc, s) => acc + Object.keys(state.adminRulesPorSucursal[s] || {}).length, 0);
+    const totalNuevas = state.sucursales.reduce((acc, s) => acc + Object.keys(state.adminRulesPorSucursal[s] || {}).length, 0);
     if (totalNuevas === 0) {
       const legacyData = await firestoreGetDocData("adminRules");
       if (legacyData && legacyData.adminRules && Object.keys(legacyData.adminRules).length > 0) {
@@ -366,20 +371,23 @@ async function loadRules() {
       }
     }
 
-    for (const sucursal of SUCURSALES) {
+    for (const sucursal of state.sucursales) {
       for (const rule of Object.values(state.adminRulesPorSucursal[sucursal] || {})) {
         if (rule && rule.producto) rule.producto = sanitizeProductName(rule.producto);
       }
     }
 
-    activarSucursal(state.sucursalActiva || "Jiquilisco");
+    const sucursalInicial = state.sucursales.includes(state.sucursalActiva)
+      ? state.sucursalActiva
+      : state.sucursales[0];
+    activarSucursal(sucursalInicial);
 
     if (typeof applyAdminFilter === "function") {
       applyAdminFilter();
     }
   } catch (e) {
     console.error("Error cargando reglas:", e);
-    state.adminRulesPorSucursal = { "Jiquilisco": {}, "Usulután": {} };
+    state.adminRulesPorSucursal = Object.fromEntries((state.sucursales || SUCURSALES_INICIALES).map(sucursal => [sucursal, {}]));
     state.adminRules = {};
   }
 }
@@ -413,26 +421,20 @@ function activarSucursal(nombre) {
  */
 function updateSucursalSelectorUI() {
   const select = document.getElementById("sucursalSelector");
+  if (select) {
+    const sucursales = state.sucursales || SUCURSALES_INICIALES;
+    select.innerHTML = sucursales.map(sucursal =>
+      `<option value="${escapeHtml(sucursal)}">${escapeHtml(sucursal)}</option>`
+    ).join("");
+  }
   if (select && state.sucursalActiva) {
     select.value = state.sucursalActiva;
   }
 }
 
-/**
- * Muestra solo el bloque de carga de archivos correspondiente a la sucursal activa.
- */
 function updateSucursalUploadUI() {
-  const sucursal = state.sucursalActiva || "Jiquilisco";
-  const jiquiliscoRow = document.getElementById("uploadJiquiliscoRow");
-  const usulutanRow = document.getElementById("uploadUsulutanRow");
-
-  if (jiquiliscoRow) {
-    jiquiliscoRow.style.display = sucursal === "Jiquilisco" ? "flex" : "none";
-  }
-
-  if (usulutanRow) {
-    usulutanRow.style.display = sucursal === "Usulután" ? "flex" : "none";
-  }
+  const button = document.getElementById("btnImportExcelBranch");
+  if (button) button.textContent = `📋 Importar reglas KOLO — ${state.sucursalActiva || "Jiquilisco"}`;
 }
 
 /**
@@ -440,9 +442,61 @@ function updateSucursalUploadUI() {
  * conjunto de reglas se está editando/visualizando.
  */
 function onSucursalSelectorChange(nombre) {
-  activarSucursal(nombre);
+  if (state.inventariosPorSucursal?.[nombre] && typeof activateInventoryBranch === "function") {
+    activateInventoryBranch(nombre);
+  } else {
+    activarSucursal(nombre);
+  }
   if (typeof applyAdminFilter === "function") applyAdminFilter();
   setStatus(`📋 Mostrando reglas de: ${nombre}`, false);
+}
+
+async function addSucursal() {
+  if (!state.adminUnlocked) {
+    await mostrarAlerta("Debes iniciar sesión como administrador");
+    return;
+  }
+
+  const entrada = await mostrarPopupAuxiliar("Escribe el nombre de la nueva sucursal.", {
+    tipo: "entrada",
+    titulo: "Agregar sucursal",
+    etiquetaEntrada: "Nombre de sucursal",
+    placeholder: "Ej. Santa Ana"
+  });
+  const nombre = String(entrada || "").trim();
+  if (!nombre) return;
+  if (nameHasInvalidCharacters(nombre)) {
+    await mostrarAlerta("El nombre de sucursal no puede contener caracteres de control.");
+    return;
+  }
+  if ((state.sucursales || []).some(sucursal => norm(sucursal) === norm(nombre))) {
+    await mostrarAlerta("Ya existe una sucursal con ese nombre.");
+    return;
+  }
+  if ((state.sucursales || []).some(sucursal => slugSucursal(sucursal) === slugSucursal(nombre))) {
+    await mostrarAlerta("Ese nombre genera el mismo identificador que otra sucursal. Usa un nombre distinto.");
+    return;
+  }
+
+  const sucursales = [...(state.sucursales || SUCURSALES_INICIALES), nombre];
+  try {
+    const saved = await firestoreSetDocData("sucursales_config", { sucursales }, false);
+    if (!saved) throw new Error("Firestore no confirmó el guardado de sucursales");
+    state.sucursales = sucursales;
+    state.adminRulesPorSucursal[nombre] = {};
+    state.reglasMeta[nombre] = null;
+    state.pedidoMemoriaPorSucursal[nombre] = null;
+    activarSucursal(nombre);
+    if (typeof applyAdminFilter === "function") applyAdminFilter();
+    setStatus(`✅ Sucursal ${nombre} agregada. Ya puedes configurar sus mínimos y máximos.`, false);
+  } catch (error) {
+    console.error("Error guardando la nueva sucursal:", error);
+    setStatus("❌ No se pudo guardar la nueva sucursal en Firebase. Revisa tu conexión e inténtalo de nuevo.", true);
+  }
+}
+
+function nameHasInvalidCharacters(value) {
+  return /[\u0000-\u001f\u007f]/.test(value);
 }
 
 async function persistRules() {
@@ -506,10 +560,24 @@ async function persistRules() {
  */
 async function loadPedidoMemoria() {
   state.pedidoMemoriaPorSucursal = state.pedidoMemoriaPorSucursal || {};
-  for (const sucursal of SUCURSALES) {
+  for (const sucursal of state.sucursales || SUCURSALES_INICIALES) {
     const slug = slugSucursal(sucursal);
     const data = await firestoreGetDocData(`pedidoMemoria_${slug}`);
     state.pedidoMemoriaPorSucursal[sucursal] = (data && ((data.skus && data.skus.length) || (data.items && data.items.length))) ? data : null;
+    if (Array.isArray(state.proveedorOptions) && state.proveedorOptions.length) {
+      state.pedidoMemoriaPorSucursal[sucursal] = state.pedidoMemoriaPorSucursal[sucursal] || {};
+      state.pedidoMemoriaPorSucursal[sucursal].proveedores = state.pedidoMemoriaPorSucursal[sucursal].proveedores || {};
+      for (const proveedor of state.proveedorOptions) {
+        const proveedorKey = String(proveedor || "").trim();
+        if (!proveedorKey) continue;
+        const dataProveedor = await firestoreGetDocData(`pedidoMemoria_${slug}_${slugProveedor(proveedorKey)}`);
+        if (dataProveedor && ((dataProveedor.skus && dataProveedor.skus.length) || (dataProveedor.items && dataProveedor.items.length))) {
+          const nombreCanonico = Object.keys(state.pedidoMemoriaPorSucursal[sucursal].proveedores)
+            .find(nombre => norm(nombre) === norm(proveedorKey)) || proveedorKey;
+          state.pedidoMemoriaPorSucursal[sucursal].proveedores[nombreCanonico] = dataProveedor;
+        }
+      }
+    }
   }
   console.log("🕘 Memoria de pedidos cargada:", state.pedidoMemoriaPorSucursal);
 }
@@ -517,13 +585,23 @@ async function loadPedidoMemoria() {
 function getPedidoMemoriaItems(memoria) {
   if (!memoria) return [];
   if (Array.isArray(memoria.items) && memoria.items.length) {
-    return memoria.items.map(item => ({
-      sku: String(item.sku || "").trim().toUpperCase(),
-      producto: String(item.producto || ""),
-      cantidad: Number(item.cantidad) || 0,
-      fecha: item.fecha || memoria.fecha || null,
-      adicional: item.adicional === true
-    })).filter(item => item.sku);
+    return memoria.items.map(item => {
+      const sku = String(item.sku || "").trim().toUpperCase();
+      const row = (state.rows || []).find(product => normalizeSku(product.SKU) === normalizeSku(sku));
+      const priceValue = item.costoUnitario ?? row?.CostoUnitario ?? state.preciosLookup?.[sku];
+      return {
+        sku,
+        producto: String(item.producto || ""),
+        cantidad: Number(item.cantidad) || 0,
+        costoUnitario: priceValue !== null && priceValue !== undefined && priceValue !== ""
+          && Number.isFinite(Number(priceValue)) ? Number(priceValue) : null,
+        subtotal: item.subtotal !== null && item.subtotal !== undefined && item.subtotal !== ""
+          && Number.isFinite(Number(item.subtotal)) ? Number(item.subtotal) : null,
+        fecha: item.fecha || memoria.fecha || null,
+        adicional: item.adicional === true,
+        proveedores: getProveedoresDelRow(item)
+      };
+    }).filter(item => item.sku);
   }
 
   const cantidades = new Map(
@@ -536,47 +614,138 @@ function getPedidoMemoriaItems(memoria) {
       sku: skuNormalizado,
       producto: row?.Producto || state.adminRules?.[skuNormalizado]?.producto || "",
       cantidad: Number(cantidades.get(skuNormalizado)) || 0,
+      costoUnitario: Number.isFinite(Number(row?.CostoUnitario)) ? Number(row.CostoUnitario) : null,
+      subtotal: null,
       fecha: memoria.fecha || null,
-      adicional: false
+      adicional: false,
+      proveedores: row ? getProveedoresDelRow(row) : []
     };
   }).filter(item => item.sku);
 }
 
-function formatPedidoDate(fecha) {
+function getMemoriaPedidoDeProveedor(memoria, proveedor) {
+  if (!memoria || !proveedor) return { memoria: null, sinProveedorIdentificable: 0 };
+
+  const proveedoresPorSku = new Map();
+  const agregarProveedor = (sku, nombre) => {
+    const key = normalizeSku(sku);
+    const value = String(nombre || "").trim();
+    if (!key || !value) return;
+    if (!proveedoresPorSku.has(key)) proveedoresPorSku.set(key, []);
+    const current = proveedoresPorSku.get(key);
+    if (!current.some(existing => norm(existing) === norm(value))) current.push(value);
+  };
+
+  (state.rows || []).forEach(row => {
+    getProveedoresDelRow(row).forEach(nombre => agregarProveedor(row.SKU, nombre));
+  });
+  if (state.rawJson && state.columnMap && state.columnMap.Proveedor >= 0) {
+    state.rawJson.forEach(row => {
+      if (!row) return;
+      agregarProveedor(row[state.columnMap.SKU], row[state.columnMap.Proveedor]);
+    });
+  }
+
+  const allItems = getPedidoMemoriaItems(memoria);
+  const selectedItems = allItems.filter(item => {
+    const explicitProviders = item.proveedores || [];
+    const providers = explicitProviders.length
+      ? explicitProviders
+      : proveedoresPorSku.get(normalizeSku(item.sku)) || [];
+    return providers.length === 1 && norm(providers[0]) === norm(proveedor);
+  }).map(item => ({ ...item, proveedores: [proveedor] }));
+
+  if (!selectedItems.length) {
+    return { memoria: null, sinProveedorIdentificable: allItems.length };
+  }
+
+  const cantidades = Object.fromEntries(selectedItems.map(item => [item.sku, item.cantidad]));
+  const memoriaBase = { ...memoria };
+  delete memoriaBase.proveedores;
+  return {
+    memoria: {
+      ...memoriaBase,
+      skus: selectedItems.map(item => item.sku),
+      cantidades,
+      items: selectedItems,
+      totalItems: selectedItems.length
+    },
+    sinProveedorIdentificable: allItems.length - selectedItems.length
+  };
+}
+
+function getMemoriaHeredadaDeProveedor(memoria, sucursal, proveedor) {
+  if (
+    memoria
+    && slugSucursal(sucursal) === "usulutan"
+    && slugProveedor(proveedor) === "sherwin-williams"
+  ) {
+    const items = getPedidoMemoriaItems(memoria)
+      .map(item => ({ ...item, proveedores: [proveedor] }));
+    const memoriaBase = { ...memoria };
+    delete memoriaBase.proveedores;
+    return {
+      memoria: items.length ? {
+        ...memoriaBase,
+        skus: items.map(item => item.sku),
+        cantidades: Object.fromEntries(items.map(item => [item.sku, item.cantidad])),
+        items,
+        totalItems: items.length
+      } : null,
+      sinProveedorIdentificable: 0
+    };
+  }
+
+  return getMemoriaPedidoDeProveedor(memoria, proveedor);
+}
+
+function formatPedidoDate(fecha, incluirDiaSemana = false) {
   if (!fecha) return "Fecha no disponible";
   const date = new Date(fecha);
   if (Number.isNaN(date.getTime())) return "Fecha no disponible";
-  return date.toLocaleString("es-SV", {
+  const options = {
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
     hour: "2-digit",
     minute: "2-digit"
-  });
+  };
+  if (incluirDiaSemana) options.weekday = "long";
+  return date.toLocaleString("es-SV", options);
 }
 
-function getPedidoAnteriorSet(sucursal) {
-  const memoria = state.pedidoMemoriaPorSucursal && state.pedidoMemoriaPorSucursal[sucursal];
+function getPedidoAnteriorSet(sucursal, proveedor = state.selectedProveedor) {
+  const sucursalMemoria = state.pedidoMemoriaPorSucursal && state.pedidoMemoriaPorSucursal[sucursal];
+  if (!sucursalMemoria) return new Map();
+  const proveedorKey = proveedor ? String(proveedor).trim() : "";
+  const proveedorMemoria = proveedorKey && sucursalMemoria.proveedores
+    ? Object.entries(sucursalMemoria.proveedores).find(([clave]) =>
+        norm(clave) === norm(proveedorKey)
+      )?.[1]
+    : null;
+  const memoria = proveedorMemoria || (proveedorKey
+    ? getMemoriaHeredadaDeProveedor(sucursalMemoria, sucursal, proveedorKey).memoria
+    : sucursalMemoria);
   if (!memoria) return new Map();
 
   // Retornar Map con SKU -> cantidad para acceso rápido
   const map = new Map();
   if (Array.isArray(memoria.items) && memoria.items.length) {
     memoria.items.forEach(item => {
-      if (item.sku) map.set(String(item.sku).trim().toUpperCase(), Number(item.cantidad) || 0);
+      if (item.sku) map.set(normalizeSku(item.sku), Number(item.cantidad) || 0);
     });
   } else if (memoria.cantidades && typeof memoria.cantidades === 'object') {
     // Nueva estructura con cantidades
     Object.entries(memoria.cantidades).forEach(([sku, cantidad]) => {
       if (sku) {
-        map.set(String(sku).trim().toUpperCase(), cantidad);
+        map.set(normalizeSku(sku), cantidad);
       }
     });
   } else if (Array.isArray(memoria.skus)) {
     // Retrocompatibilidad: si solo tiene array de SKUs, agregar cantidad 0
     memoria.skus.forEach(sku => {
       if (sku) {
-        map.set(String(sku).trim().toUpperCase(), 0);
+        map.set(normalizeSku(sku), 0);
       }
     });
   }
@@ -614,27 +783,92 @@ function mostrarMemoriaPedidoAnterior(sucursal) {
   mostrarNotificacion(`🕘 Pedido anterior de ${sucursal} (${fecha}): ${memoria.skus.length} productos → ${preview}${resto}`, false);
 }
 
-function mostrarPedidoGuardado() {
+async function mostrarPedidoGuardado() {
   const sucursal = state.inventoryOrigin || state.sucursalActiva || "Jiquilisco";
-  const memoria = state.pedidoMemoriaPorSucursal?.[sucursal];
+  const proveedor = String(state.selectedProveedor || "").trim();
+  const sucursalMemoria = state.pedidoMemoriaPorSucursal?.[sucursal];
+  let memoria = proveedor
+    ? Object.entries(sucursalMemoria?.proveedores || {}).find(([nombre]) =>
+        norm(nombre) === norm(proveedor)
+      )?.[1]
+    : sucursalMemoria;
+  let memoriaHeredada = false;
+  let sinProveedorIdentificable = 0;
   const modal = document.getElementById("savedOrderModal");
   const body = document.getElementById("savedOrderBody");
   const summary = document.getElementById("savedOrderSummary");
   if (!modal || !body || !summary) return;
 
+  if (proveedor && !memoria) {
+    try {
+      memoria = await firestoreGetDocData(`pedidoMemoria_${slugSucursal(sucursal)}_${slugProveedor(proveedor)}`);
+    } catch (error) {
+      console.error(`Error cargando pedido guardado de ${proveedor}:`, error);
+      setStatus(`❌ No se pudo cargar el pedido guardado de ${proveedor}.`, true);
+      return;
+    }
+    if (memoria && ((memoria.skus && memoria.skus.length) || (memoria.items && memoria.items.length))) {
+      if (!state.pedidoMemoriaPorSucursal[sucursal]) state.pedidoMemoriaPorSucursal[sucursal] = {};
+      state.pedidoMemoriaPorSucursal[sucursal].proveedores = state.pedidoMemoriaPorSucursal[sucursal].proveedores || {};
+      state.pedidoMemoriaPorSucursal[sucursal].proveedores[proveedor] = memoria;
+    } else {
+      try {
+        let memoriaSucursal = sucursalMemoria;
+        if (!memoriaSucursal || (!memoriaSucursal.items?.length && !memoriaSucursal.skus?.length)) {
+          memoriaSucursal = await firestoreGetDocDataStrict(`pedidoMemoria_${slugSucursal(sucursal)}`);
+        }
+        const resultadoHeredado = getMemoriaHeredadaDeProveedor(memoriaSucursal, sucursal, proveedor);
+        memoria = resultadoHeredado.memoria;
+        sinProveedorIdentificable = resultadoHeredado.sinProveedorIdentificable;
+        memoriaHeredada = !!memoria;
+        if (memoria) {
+          if (!state.pedidoMemoriaPorSucursal[sucursal]) state.pedidoMemoriaPorSucursal[sucursal] = {};
+          state.pedidoMemoriaPorSucursal[sucursal].proveedores = state.pedidoMemoriaPorSucursal[sucursal].proveedores || {};
+          state.pedidoMemoriaPorSucursal[sucursal].proveedores[proveedor] = memoria;
+        }
+      } catch (error) {
+        console.error(`Error recuperando memoria antigua de ${sucursal}:`, error);
+        setStatus(`❌ No se pudo leer la memoria de pedidos de ${sucursal} en Firebase.`, true);
+        return;
+      }
+    }
+  }
+
   const items = getPedidoMemoriaItems(memoria);
   if (!items.length) {
-    mostrarNotificacion(`No hay un pedido guardado para ${sucursal}.`, true);
+    mostrarNotificacion(
+      proveedor
+        ? `No hay un pedido guardado para ${proveedor} en ${sucursal}.`
+        : `No hay un pedido guardado para ${sucursal}.`,
+      true
+    );
     return;
   }
 
-  summary.textContent = `Pedido de ${sucursal} · actualizado ${formatPedidoDate(memoria.fecha)} · ${items.length} productos`;
+  const totalUnidades = items.reduce((total, item) => total + item.cantidad, 0);
+  const totalImporte = items.reduce((total, item) => {
+    if (Number.isFinite(item.subtotal)) return total + item.subtotal;
+    if (Number.isFinite(item.costoUnitario)) return total + item.cantidad * item.costoUnitario;
+    return total;
+  }, 0);
+  const formatoMoneda = new Intl.NumberFormat("es-SV", { style: "currency", currency: "USD" });
+  const proveedorTexto = proveedor ? ` · ${proveedor}` : "";
+  const avisoHeredado = memoriaHeredada ? " · recuperado del historial anterior" : "";
+  const avisoSinProveedor = memoriaHeredada && sinProveedorIdentificable
+    ? ` · ${sinProveedorIdentificable} productos antiguos sin proveedor identificable`
+    : "";
+  summary.textContent = `Pedido de ${sucursal}${proveedorTexto} · actualizado ${formatPedidoDate(memoria.fecha)} · ${items.length} productos · ${totalUnidades} unidades · Total: ${formatoMoneda.format(totalImporte)}${avisoHeredado}${avisoSinProveedor}`;
   body.innerHTML = items.map(item => `
     <tr>
       <td>${escapeHtml(item.sku)}</td>
       <td>${escapeHtml(item.producto || "—")}</td>
       <td style="text-align:right;">${item.cantidad}</td>
-      <td>${escapeHtml(formatPedidoDate(item.fecha))}</td>
+      <td style="text-align:right;">${Number.isFinite(item.subtotal)
+        ? formatoMoneda.format(item.subtotal)
+        : Number.isFinite(item.costoUnitario)
+          ? formatoMoneda.format(item.cantidad * item.costoUnitario)
+          : "—"}</td>
+      <td>${escapeHtml(formatPedidoDate(item.fecha, true))}</td>
       <td>${item.adicional ? "Adicional" : "Pedido"}</td>
     </tr>
   `).join("");
@@ -649,11 +883,37 @@ function cerrarPedidoGuardado() {
 /**
  * Guarda en memoria (state + Firestore) el pedido nuevo o lo acumula al anterior.
  */
-async function guardarMemoriaPedidoActual(sucursal, productsToOrder, tipoPedido = "nuevo") {
+async function guardarMemoriaPedidoActual(sucursal, productsToOrder, tipoPedido = "nuevo", proveedor = "") {
   const fechaActual = new Date().toISOString();
-  const memoriaAnterior = tipoPedido === "agregado"
-    ? state.pedidoMemoriaPorSucursal?.[sucursal]
+  const proveedorKey = proveedor ? String(proveedor).trim() : "";
+  const sucursalMemoria = state.pedidoMemoriaPorSucursal?.[sucursal];
+  const proveedorMemoriaExistente = proveedorKey
+    ? Object.entries(sucursalMemoria?.proveedores || {}).find(([nombre]) =>
+        norm(nombre) === norm(proveedorKey)
+      )?.[1]
     : null;
+  let memoriaAnterior = tipoPedido === "agregado"
+    ? (proveedorKey ? proveedorMemoriaExistente : sucursalMemoria)
+    : null;
+  if (tipoPedido === "agregado" && proveedorKey && !memoriaAnterior) {
+    try {
+      let memoriaSucursal = sucursalMemoria;
+      if (!memoriaSucursal || (!memoriaSucursal.items?.length && !memoriaSucursal.skus?.length)) {
+        memoriaSucursal = await firestoreGetDocDataStrict(`pedidoMemoria_${slugSucursal(sucursal)}`);
+      }
+      const resultadoHeredado = getMemoriaHeredadaDeProveedor(memoriaSucursal, sucursal, proveedorKey);
+      memoriaAnterior = resultadoHeredado.memoria;
+      if (memoriaAnterior) {
+        if (!state.pedidoMemoriaPorSucursal[sucursal]) state.pedidoMemoriaPorSucursal[sucursal] = {};
+        state.pedidoMemoriaPorSucursal[sucursal].proveedores = state.pedidoMemoriaPorSucursal[sucursal].proveedores || {};
+        state.pedidoMemoriaPorSucursal[sucursal].proveedores[proveedorKey] = memoriaAnterior;
+      }
+    } catch (error) {
+      console.error(`Error recuperando memoria antigua para agregar pedido de ${proveedorKey}:`, error);
+      setStatus(`❌ No se pudo recuperar el pedido anterior de ${proveedorKey} desde Firebase.`, true);
+      return null;
+    }
+  }
   const itemsPorSKU = new Map(
     getPedidoMemoriaItems(memoriaAnterior).map(item => [item.sku, { ...item }])
   );
@@ -664,10 +924,24 @@ async function guardarMemoriaPedidoActual(sucursal, productsToOrder, tipoPedido 
     const cantidadNueva = Number(product.PedidoSugerido) || 0;
     if (!cantidadNueva) return;
     const itemAnterior = itemsPorSKU.get(sku);
+    const rowBySku = (state.rows || []).find(row => normalizeSku(row.SKU) === normalizeSku(sku));
+    const precioRaw = product.CostoUnitario ?? state.preciosLookup?.[sku] ?? state.preciosLookup?.[product.SKU] ?? rowBySku?.CostoUnitario;
+    const parsedPrice = precioRaw === null || precioRaw === undefined || precioRaw === "" ? NaN : Number(precioRaw);
+    const costoUnitario = Number.isFinite(parsedPrice)
+      ? parsedPrice
+      : Number.isFinite(itemAnterior?.costoUnitario) ? itemAnterior.costoUnitario : null;
+    const subtotalAnterior = Number.isFinite(itemAnterior?.subtotal)
+      ? itemAnterior.subtotal
+      : Number.isFinite(costoUnitario)
+        ? Math.round(itemAnterior?.cantidad * costoUnitario * 100) / 100
+        : 0;
+    const subtotalNuevo = Number.isFinite(costoUnitario) ? Math.round(cantidadNueva * costoUnitario * 100) / 100 : 0;
     itemsPorSKU.set(sku, {
       sku,
       producto: String(product.Producto || itemAnterior?.producto || ""),
       cantidad: (itemAnterior?.cantidad || 0) + cantidadNueva,
+      costoUnitario,
+      subtotal: Math.round((subtotalAnterior + subtotalNuevo) * 100) / 100,
       fecha: fechaActual,
       adicional: product._manual === true || itemAnterior?.adicional === true
     });
@@ -686,11 +960,22 @@ async function guardarMemoriaPedidoActual(sucursal, productsToOrder, tipoPedido 
   };
 
   try {
-    const saved = await firestoreSetDocData(`pedidoMemoria_${slugSucursal(sucursal)}`, memoria, false);
+    const docName = proveedorKey
+      ? `pedidoMemoria_${slugSucursal(sucursal)}_${slugProveedor(proveedorKey)}`
+      : `pedidoMemoria_${slugSucursal(sucursal)}`;
+    const saved = await firestoreSetDocData(docName, memoria, false);
     if (!saved) throw new Error("Firestore no confirmó el guardado de la memoria del pedido");
     if (!state.pedidoMemoriaPorSucursal) state.pedidoMemoriaPorSucursal = {};
-    state.pedidoMemoriaPorSucursal[sucursal] = memoria;
-    console.log(`💾 Memoria de pedido guardada (${sucursal}, ${tipoPedido}): ${skus.length} SKUs con cantidades`);
+    if (!state.pedidoMemoriaPorSucursal[sucursal]) state.pedidoMemoriaPorSucursal[sucursal] = {};
+    if (proveedorKey) {
+      state.pedidoMemoriaPorSucursal[sucursal].proveedores = state.pedidoMemoriaPorSucursal[sucursal].proveedores || {};
+      const nombreCanonico = Object.keys(state.pedidoMemoriaPorSucursal[sucursal].proveedores)
+        .find(nombre => norm(nombre) === norm(proveedorKey)) || proveedorKey;
+      state.pedidoMemoriaPorSucursal[sucursal].proveedores[nombreCanonico] = memoria;
+    } else {
+      state.pedidoMemoriaPorSucursal[sucursal] = memoria;
+    }
+    console.log(`💾 Memoria de pedido guardada (${sucursal}, proveedor=${proveedorKey || "general"}, ${tipoPedido}): ${skus.length} SKUs con cantidades`);
     return memoria;
   } catch (err) {
     console.error("❌ Error guardando memoria de pedido:", err);
@@ -1027,8 +1312,11 @@ async function importRulesExcel(sucursal) {
   }
 
   sucursal = sucursal || state.sucursalActiva || "Jiquilisco";
-  const inputId = sucursal === "Usulután" ? "adminExcelInputUsulutan" : "adminExcelInputJiquilisco";
-  const fileInput = document.getElementById(inputId) || document.getElementById("adminExcelInput");
+  const fileInput = document.getElementById("adminExcelInputBranch");
+  if (!fileInput) {
+    setStatus("❌ No se encontró el selector del archivo de reglas.", true);
+    return;
+  }
   const file = fileInput.files[0];
   
   if (!file) {
@@ -1837,7 +2125,9 @@ function updateExportButtonState() {
   const btn = document.getElementById("btnExport");
   if (!btn) return;
   
-  const hasData = state.rows && state.rows.length > 0;
+  const hasData = state.sucursalDashboard === "all" && state.inventariosPorSucursal
+    ? Object.values(state.inventariosPorSucursal).some(inventario => (inventario.rows || []).length > 0)
+    : state.rows && state.rows.length > 0;
   const hasTemplate = state.pedidoTemplateLoaded === true && state.pedidoTemplateBase64 !== null;
   
   btn.disabled = !(hasData && hasTemplate);

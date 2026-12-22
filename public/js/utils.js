@@ -18,6 +18,32 @@ function normalizeSku(v) {
     .replace(/[^0-9A-Z]/g, "");
 }
 
+function getProveedorValue(row) {
+  const proveedores = getProveedoresDelRow(row);
+  return proveedores[0] || "";
+}
+
+function getProveedoresDelRow(row) {
+  if (!row || typeof row !== "object") return [];
+  const values = [];
+  const addUnique = value => {
+    if (value === undefined || value === null) return;
+    const text = String(value).trim();
+    if (text && !values.some(existing => norm(existing) === norm(text))) values.push(text);
+  };
+
+  [row.Proveedores, row.proveedores].forEach(list => {
+    if (Array.isArray(list)) list.forEach(addUnique);
+  });
+  [row.Proveedor, row.ProveedorNombre, row.proveedor, row.proveedorNombre, row["PROVEEDOR"]].forEach(addUnique);
+  return values;
+}
+
+function slugProveedor(nombre) {
+  const slug = norm(nombre || "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  return slug || "general";
+}
+
 function toNum(v) {
   if (typeof v === "number") return isFinite(v) ? v : 0;
   let s = String(v || "").trim();
@@ -192,18 +218,34 @@ function setStatus(msg, isError = false) {
 }
 
 /**
- * Convierte el nombre de una sucursal (Jiquilisco / Usulután) en un slug
- * seguro para usarlo como parte de un ID de documento en Firestore.
+ * Convierte el nombre de una sucursal en un slug seguro para un ID de Firestore.
  */
 function slugSucursal(nombre) {
   const n = norm(nombre || "");
   if (n.includes("jiquilisco")) return "jiquilisco";
   if (n.includes("usulutan")) return "usulutan";
-  return "general";
+  return n.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "general";
 }
 
 function chooseMainSheet(workbook) {
-  // Prefer sheet names that likely contain the inventory/lista
+  const skuNames = ["codigo", "cod", "sku", "item", "articulo"];
+  const inventoryNames = ["existencia", "stock", "inventario", "disponible", "saldo", "cantidad"];
+
+  for (const sheetName of workbook.SheetNames) {
+    const aoa = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: "" });
+    for (const row of aoa.slice(0, 100)) {
+      const normalized = (row || []).map(cell => norm(String(cell || "")));
+      const hasSku = normalized.some(cell =>
+        skuNames.includes(cell) || skuNames.some(name => cell.startsWith(name))
+      );
+      const hasInventory = normalized.some(cell =>
+        inventoryNames.includes(cell) || inventoryNames.some(name => cell.startsWith(name))
+      );
+      if (hasSku && hasInventory) return sheetName;
+    }
+  }
+
+  // Prefer sheet names that likely contain the inventory/lista.
   const candidates = ["inventario", "stock", "lista", "lista_completa", "lista completa", "existencia", "disponible", "saldo"];
   const preferred = workbook.SheetNames.find(n => {
     const low = n.toLowerCase();
@@ -212,22 +254,22 @@ function chooseMainSheet(workbook) {
   return preferred || workbook.SheetNames[0];
 }
 
-function detectInventoryOrigin(workbook, fileName) {
-  const fileLower = String(fileName || "").toLowerCase();
-  if (fileLower.includes("jiquilisco")) return "Jiquilisco";
-  if (fileLower.includes("usulutan") || fileLower.includes("usulután")) return "Usulután";
+function detectInventoryOrigin(workbook, fileName, sucursales = state.sucursales || []) {
+  const branchNames = [...sucursales].sort((a, b) => String(b).length - String(a).length);
+  const fileKey = norm(fileName || "");
+  const branchFromText = text => branchNames.find(sucursal => norm(text || "").includes(norm(sucursal)));
+  const fromFileName = branchNames.find(sucursal => fileKey.includes(norm(sucursal)));
+  if (fromFileName) return fromFileName;
 
   for (const sheetName of workbook.SheetNames) {
-    const key = sheetName.toLowerCase();
-    if (key.includes("jiquilisco")) return "Jiquilisco";
-    if (key.includes("usulutan") || key.includes("usulután")) return "Usulután";
+    const fromSheetName = branchNames.find(sucursal => norm(sheetName).includes(norm(sucursal)));
+    if (fromSheetName) return fromSheetName;
     
     const aoa = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: "" });
     for (let i = 0; i < Math.min(10, aoa.length); i++) {
       const row = Array.isArray(aoa[i]) ? aoa[i] : [];
-      const joined = norm(row.join(" | "));
-      if (joined.includes("jiquilisco")) return "Jiquilisco";
-      if (joined.includes("usulutan") || joined.includes("usulután")) return "Usulután";
+      const match = branchFromText(row.join(" | "));
+      if (match) return match;
     }
   }
   return null;

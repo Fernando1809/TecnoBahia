@@ -5,19 +5,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
   <title>Auxiliar de Inventario y Pedidos | Tecno Bahía</title>
   <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
-  <link rel="stylesheet" href="./css/style.css">
+  <link rel="stylesheet" href="./css/style.css?v=7">
   
   <script>
     window.firebaseReady = new Promise((resolve) => {
       window.__resolveFirebaseReady = resolve;
     });
   </script>
-  <script src="js/state.js?v=2"></script>
-  <script src="js/utils.js?v=3"></script>
-  <script src="js/engine.js?v=3"></script>
-  <script src="js/ui.js?v=13"></script>
-  <script src="js/admin.js?v=7"></script>
-  <script src="js/app.js?v=3"></script>
+  <script src="js/state.js?v=5"></script>
+  <script src="js/utils.js?v=7"></script>
+  <script src="js/engine.js?v=8"></script>
+  <script src="js/ui.js?v=30"></script>
+  <script src="js/admin.js?v=24"></script>
+  <script src="js/app.js?v=13"></script>
 </head>
 <body class="session-pending">
   <div class="corner-menu" aria-label="Menú principal">
@@ -78,9 +78,22 @@
     <div id="viewReport" class="hidden">
       <div class="card">
         <h1>Auxiliar de Inventario y Pedidos</h1>
-        <p>Sube el Excel de inventario — el sistema calculará el pedido y el exceso de inventario automáticamente.</p>
+        <p>Selecciona los archivos de inventario de las sucursales para calcular los pedidos sugeridos.</p>
         <div class="row">
-          <input type="file" id="fileInput" accept=".xlsx,.xls,.xlsm" />
+          <input type="file" id="fileInput" accept=".xlsx,.xls,.xlsm,.csv" multiple />
+        </div>
+        <p class="hint">Selecciona un archivo por sucursal. La sucursal se identifica por su nombre registrado en el nombre del archivo, la hoja o las primeras filas.</p>
+        <div class="replenishment-filters" style="margin-top: 12px;">
+          <label for="dashboardSucursal"><strong>Sucursal</strong>
+            <select id="dashboardSucursal">
+              <option value="all">Todas las sucursales</option>
+            </select>
+          </label>
+          <label for="dashboardProveedor"><strong>Proveedor</strong>
+            <select id="dashboardProveedor">
+              <option value="">Todos los proveedores</option>
+            </select>
+          </label>
         </div>
         
         <div class="row" style="margin-top: 12px;">
@@ -88,20 +101,131 @@
           <a href="https://empresas.kolo-app.com/distribucion/inventario" target="_blank" rel="noopener noreferrer" class="btn-secondary" style="flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; background: var(--primary); color: white; padding: 10px 16px; border-radius: 8px; text-align: center;">
             🏢 Ir a KOLO
           </a>
+          <button id="btnKoloHelp" class="kolo-help-trigger" type="button" aria-label="Ver guía para descargar archivos de KOLO" aria-haspopup="dialog" title="Ver guía de KOLO">
+            <span aria-hidden="true">i</span>
+          </button>
+        </div>
+        <dialog id="koloHelpDialog" class="kolo-help-dialog" aria-labelledby="koloHelpTitle">
+          <div class="kolo-help-dialog-content">
+            <header class="kolo-help-header">
+              <div>
+                <h2 id="koloHelpTitle">Guía para cargar inventario y reglas</h2>
+                <p>Sigue los tres slides para preparar los archivos y generar las tablas de pedido.</p>
+              </div>
+              <button id="btnCloseKoloHelp" class="kolo-help-close" type="button" aria-label="Cerrar guía">×</button>
+            </header>
+            <section class="kolo-help-slide" data-kolo-slide aria-labelledby="koloHelpSlide1Title">
+              <h3 id="koloHelpSlide1Title">Slide 1: Descarga los archivos desde KOLO</h3>
+              <ol class="kolo-help-steps">
+                <li class="kolo-help-step">
+                  <h4>1. Selecciona la sucursal y despliega los filtros</h4>
+                  <img src="./images/kolo-step-1-filter.png" alt="En KOLO, la sucursal seleccionada y el botón de filtros están marcados con círculos rojos.">
+                  <p>Confirma la sucursal en <strong>Bodegas</strong> y haz clic en el botón de filtros marcado.</p>
+                </li>
+                <li class="kolo-help-step">
+                  <h4>2. Descarga la plantilla de mínimos y máximos</h4>
+                  <img src="./images/kolo-step-2-template.png" alt="Panel de filtros de KOLO con el icono Descargar plantilla marcado con un círculo rojo.">
+                  <p>Con la sucursal correcta seleccionada, haz clic en el icono de descarga marcado para obtener <strong>Descargar plantilla</strong>.</p>
+                </li>
+                <li class="kolo-help-step">
+                  <h4>3. Exporta el inventario desglosado por producto</h4>
+                  <img src="./images/kolo-step-3-export.png" alt="Menú Acciones de KOLO con Exportar inventario desglosado por producto encerrado en rojo.">
+                  <p>Abre <strong>Acciones</strong> y selecciona <strong>Exportar inventario desglosado por producto</strong>.</p>
+                </li>
+              </ol>
+            </section>
+            <section class="kolo-help-slide" data-kolo-slide aria-labelledby="koloHelpSlide2Title" hidden>
+              <h3 id="koloHelpSlide2Title">Slide 2: Carga los mínimos y máximos</h3>
+              <ol class="kolo-help-steps">
+                <li class="kolo-help-step">
+                  <h4>1. Abre el menú y entra al Panel Admin</h4>
+                  <img class="kolo-help-image-compact" src="./images/kolo-step-2-admin-menu.png" alt="Menú principal con Panel Admin marcado en rojo.">
+                  <p>Haz clic en el menú de las tres líneas y selecciona <strong>Panel Admin</strong>.</p>
+                </li>
+                <li class="kolo-help-step">
+                  <h4>2. Selecciona la sucursal e importa el archivo</h4>
+                  <img class="kolo-help-image-wide" src="./images/kolo-step-2-admin-import.png" alt="Sección Sucursal activa con el selector de sucursal, Seleccionar archivo e Importar reglas KOLO marcados en rojo.">
+                  <p>En <strong>Sucursal activa (viendo/editando)</strong>, selecciona la sucursal que corresponde al archivo. Haz clic en <strong>Seleccionar archivo</strong>, elige el archivo de mínimos y máximos y luego pulsa <strong>Importar reglas KOLO</strong>.</p>
+                </li>
+                <li class="kolo-help-step">
+                  <h4>3. Confirma la importación</h4>
+                  <img class="kolo-help-image-compact" src="./images/kolo-step-2-admin-accept.png" alt="Mensaje de importación con el botón Aceptar marcado en rojo.">
+                  <p>Cuando aparezca el mensaje con el resultado, haz clic en <strong>Aceptar</strong>.</p>
+                </li>
+                <li class="kolo-help-step">
+                  <h4>4. Regresa al reporte de inventario</h4>
+                  <img class="kolo-help-image-compact" src="./images/kolo-step-2-return-inventory.png" alt="Menú principal con la opción Reporte Inventario marcada en rojo.">
+                  <p>Abre otra vez el menú de las tres líneas y selecciona <strong>Reporte Inventario</strong>.</p>
+                </li>
+              </ol>
+            </section>
+            <section class="kolo-help-slide" data-kolo-slide aria-labelledby="koloHelpSlide3Title" hidden>
+              <h3 id="koloHelpSlide3Title">Slide 3: Carga el archivo de inventario</h3>
+              <ol class="kolo-help-steps">
+                <li class="kolo-help-step">
+                  <h4>Selecciona el inventario desglosado que descargaste de KOLO</h4>
+                  <img class="kolo-help-image-wide" src="./images/kolo-step-3-upload-inventory.png" alt="Panel principal con el selector de archivos de inventario marcado en rojo.">
+                  <p>En el panel principal, haz clic en <strong>Elegir archivos</strong> y selecciona el inventario de la sucursal. Al cargarlo, la aplicación mostrará automáticamente las tablas con los pedidos sugeridos.</p>
+                </li>
+              </ol>
+            </section>
+            <nav class="kolo-help-nav" aria-label="Navegación de la guía">
+              <button id="btnKoloHelpPrev" class="kolo-help-nav-button" type="button" disabled>← Anterior</button>
+              <span id="koloHelpSlideStatus" aria-live="polite">Slide 1 de 3</span>
+              <button id="btnKoloHelpNext" class="kolo-help-nav-button" type="button">Siguiente →</button>
+            </nav>
+          </div>
+        </dialog>
+      </div>
+
+      <div class="card replenishment-dashboard">
+        <h2>Centro de reabastecimiento</h2>
+        <div class="replenishment-kpis">
+          <div><span>Proveedores con necesidad</span><strong id="dashboardSupplierCount">0</strong></div>
+          <div><span>Productos por pedir</span><strong id="dashboardProductCount">0</strong></div>
+          <div><span>Total</span><strong id="dashboardInvestment">$0.00</strong></div>
+          <div><span>Productos sin existencia</span><strong id="dashboardZeroCount">0</strong></div>
+        </div>
+        <div class="replenishment-review-nav">
+          <button id="btnBackToProviders" type="button" class="btn-secondary" hidden>← Volver a proveedores</button>
+        </div>
+        <div id="supplierOrdersSection">
+          <h3>Pedidos por proveedor</h3>
+          <div id="supplierCards" class="supplier-cards">
+            <p class="hint">Carga los inventarios para ver los pedidos sugeridos por proveedor.</p>
+          </div>
+        </div>
+        <section id="transferRecommendationsSection" class="transfer-recommendations" hidden>
+          <h3>Traslados sugeridos entre sucursales</h3>
+          <p class="hint">Los productos con traslado sugerido se excluyen del pedido.</p>
+          <div id="transferRecommendations"></div>
+        </section>
+      </div>
+
+      <div id="modalReviewOrder" class="modal replenishment-review-modal" style="display: none;">
+        <div class="card">
+          <h3>Seleccionar sucursal</h3>
+          <p id="reviewOrderDescription"></p>
+          <label for="reviewOrderBranch">Sucursal del pedido</label>
+          <select id="reviewOrderBranch"></select>
+          <div class="replenishment-review-actions">
+            <button id="btnCancelReviewOrder" type="button" class="btn-secondary">Cancelar</button>
+            <button id="btnConfirmReviewOrder" type="button">Revisar pedido</button>
+          </div>
         </div>
       </div>
 
-      <div class="card">
-        <h2>📈 Indicadores clave</h2>
+      <details class="card legacy-metrics">
+        <summary>Indicadores adicionales del inventario</summary>
         <div class="row" id="metricsRow">
           <div class="metric"><span>SKUs totales</span><strong id="mTotal">0</strong></div>
           <div class="metric"><span>Con pedido</span><strong id="mPedido">0</strong></div>
           <div class="metric"><span>Con exceso</span><strong id="mExceso">0</strong></div>
           <div class="metric"><span>Total</span><strong id="mCantPedido">0</strong></div>
         </div>
-      </div>
+      </details>
 
-      <div class="card">
+      <div class="card" id="detailedResultsCard" hidden>
         <div class="filter-row">
           <h2 style="margin:0;">📋 Resultados detallados</h2>
           <div class="filter-buttons">
@@ -138,7 +262,12 @@
               <fieldset>
                 <legend>Línea de producto</legend>
                 <label><input type="checkbox" data-stock-prefix="B5" data-stock-name="excello|latex" data-stock-require-name="true"> Excello latex (B5)</label>
+                <label><input type="checkbox" data-stock-prefix="C62" data-stock-presentations="-1/4,-1,-5"> Builder Base Anticorrosivo 2000 Brillante (C62)</label>
+                <label><input type="checkbox" data-stock-prefix="B79" data-stock-presentations="-1/4,-1,-5"> Colonial Latex Mate (B79)</label>
+                <label><input type="checkbox" data-stock-prefix="B82" data-stock-presentations="-1/4,-1,-5"> Colonial Style Esmalte Brillante (B82)</label>
+                <label><input type="checkbox" data-stock-prefix="B4" data-stock-presentations="-1/4,-1,-5"> Excello Esmalte (B4)</label>
                 <label><input type="checkbox" data-stock-prefix="K53" data-stock-name="peninsular|latex"> Peninsular Latex (K53)</label>
+                <label><input type="checkbox" data-stock-prefix="K58" data-stock-presentations="-1/4,-1,-5"> Peninsular Esmalte (K58)</label>
                 <label><input type="checkbox" data-stock-prefix="Y81" data-stock-name="coloramica|latex"> Coloramica Latex (Y81)</label>
                 <label><input type="checkbox" data-stock-prefix="Y82" data-stock-name="coloramica|esmalte"> Coloramica Esmalte (Y82)</label>
                 <label><input type="checkbox" data-stock-prefix="N77" data-stock-name="anticorrosivo|coloramica"> Anticorrosivo Coloramica (N77)</label>
@@ -220,7 +349,8 @@
                     <th>SKU</th>
                     <th>Producto</th>
                     <th>Cantidad</th>
-                    <th>Fecha de pedido</th>
+                    <th>Importe</th>
+                    <th>Día y fecha de pedido</th>
                     <th>Tipo</th>
                   </tr>
                 </thead>
@@ -348,18 +478,13 @@
         <div class="row admin-tools" style="align-items: center;">
           <label for="sucursalSelector"><strong>🏬 Sucursal activa (viendo/editando):</strong></label>
           <select id="sucursalSelector">
-            <option value="Jiquilisco">Jiquilisco</option>
-            <option value="Usulután">Usulután</option>
           </select>
+          <button id="btnAddBranch" type="button" class="btn-secondary">➕ Agregar sucursal</button>
         </div>
 
-        <div class="row admin-tools" id="uploadJiquiliscoRow">
-          <input type="file" id="adminExcelInputJiquilisco" accept=".xlsx,.xls,.csv" />
-          <button id="btnImportExcelJiquilisco" class="btn-secondary">📋 Importar reglas KOLO — Jiquilisco</button>
-        </div>
-        <div class="row admin-tools" id="uploadUsulutanRow">
-          <input type="file" id="adminExcelInputUsulutan" accept=".xlsx,.xls,.csv" />
-          <button id="btnImportExcelUsulutan" class="btn-secondary">📋 Importar reglas KOLO — Usulután</button>
+        <div class="row admin-tools">
+          <input type="file" id="adminExcelInputBranch" accept=".xlsx,.xls,.csv" />
+          <button id="btnImportExcelBranch" class="btn-secondary">📋 Importar reglas KOLO</button>
         </div>
         <div class="row admin-tools">
           <button id="btnAddSku" class="btn-secondary">➕ Agregar nuevo SKU (a la sucursal activa)</button>
@@ -371,7 +496,7 @@
 
         <div class="hint">
           📋 <strong>Archivos de reglas (KOLO)</strong>: cada sucursal tiene su propio archivo de mínimos y máximos.<br>
-          Al cargar un inventario, la app detecta automáticamente si es de <strong>Jiquilisco</strong> o <strong>Usulután</strong> y usa el archivo de reglas correspondiente.<br>
+          Al cargar los inventarios, la app identifica la sucursal por el nombre registrado en el nombre del archivo o en su contenido y usa sus reglas correspondientes.<br>
           Columnas requeridas: <strong>SKU</strong> (código), <strong>Minimo</strong> y <strong>Maximo</strong>. Al importar, los registros se fusionan sin duplicar.
         </div>
 
@@ -520,15 +645,25 @@
 
     // Listeners
     document.getElementById("fileInput")?.addEventListener("change", handleFile);
+    document.getElementById("dashboardSucursal")?.addEventListener("change", (event) => changeDashboardBranch(event.target.value));
+    document.getElementById("dashboardProveedor")?.addEventListener("change", (event) => {
+      changeDashboardSupplier(event.target.value);
+    });
+    document.getElementById("btnCancelReviewOrder")?.addEventListener("click", closeReviewOrderModal);
+    document.getElementById("btnConfirmReviewOrder")?.addEventListener("click", confirmReviewOrder);
+    document.getElementById("btnBackToProviders")?.addEventListener("click", returnToSupplierList);
+    document.getElementById("modalReviewOrder")?.addEventListener("click", (event) => {
+      if (event.target === document.getElementById("modalReviewOrder")) closeReviewOrderModal();
+    });
     document.getElementById("searchInput")?.addEventListener("input", () => applyFilterAndSearch());
     document.getElementById("btnExport")?.addEventListener("click", exportResults);
     document.getElementById("adminSearchInput")?.addEventListener("input", () => applyAdminFilter());
     document.getElementById("btnClearRules")?.addEventListener("click", clearAllRules);
     document.getElementById("btnIngresar")?.addEventListener("click", unlockAdminPanel);
     document.getElementById("btnGoogleLogin")?.addEventListener("click", () => window.signInWithGoogle());
-    document.getElementById("btnImportExcelJiquilisco")?.addEventListener("click", () => importRulesExcel("Jiquilisco"));
-    document.getElementById("btnImportExcelUsulutan")?.addEventListener("click", () => importRulesExcel("Usulután"));
+    document.getElementById("btnImportExcelBranch")?.addEventListener("click", () => importRulesExcel(state.sucursalActiva));
     document.getElementById("sucursalSelector")?.addEventListener("change", (e) => onSucursalSelectorChange(e.target.value));
+    document.getElementById("btnAddBranch")?.addEventListener("click", addSucursal);
     document.getElementById("btnImportLista")?.addEventListener("click", importListaCompleta);
     document.getElementById("btnAddSku")?.addEventListener("click", addNewSku);
     document.getElementById("btnUploadPedidoTemplate")?.addEventListener("click", uploadPedidoTemplate);
@@ -616,7 +751,35 @@
       setInventoryPedidoFilter(e.target.value);
     });
     
-    // Toggle para el panel de información de KOLO
+    const koloHelpDialog = document.getElementById("koloHelpDialog");
+    const koloHelpSlides = koloHelpDialog ? Array.from(koloHelpDialog.querySelectorAll("[data-kolo-slide]")) : [];
+    const koloHelpSlideStatus = document.getElementById("koloHelpSlideStatus");
+    let activeKoloHelpSlide = 0;
+    function showKoloHelpSlide(index) {
+      if (!koloHelpSlides.length) return;
+      activeKoloHelpSlide = Math.max(0, Math.min(index, koloHelpSlides.length - 1));
+      koloHelpSlides.forEach((slide, slideIndex) => {
+        slide.hidden = slideIndex !== activeKoloHelpSlide;
+      });
+      if (koloHelpSlideStatus) {
+        koloHelpSlideStatus.textContent = `Slide ${activeKoloHelpSlide + 1} de ${koloHelpSlides.length}`;
+      }
+      const previousButton = document.getElementById("btnKoloHelpPrev");
+      const nextButton = document.getElementById("btnKoloHelpNext");
+      if (previousButton) previousButton.disabled = activeKoloHelpSlide === 0;
+      if (nextButton) nextButton.disabled = activeKoloHelpSlide === koloHelpSlides.length - 1;
+      if (koloHelpDialog) koloHelpDialog.scrollTop = 0;
+    }
+    document.getElementById("btnKoloHelp")?.addEventListener("click", () => {
+      showKoloHelpSlide(0);
+      koloHelpDialog?.showModal();
+    });
+    document.getElementById("btnCloseKoloHelp")?.addEventListener("click", () => koloHelpDialog?.close());
+    document.getElementById("btnKoloHelpPrev")?.addEventListener("click", () => showKoloHelpSlide(activeKoloHelpSlide - 1));
+    document.getElementById("btnKoloHelpNext")?.addEventListener("click", () => showKoloHelpSlide(activeKoloHelpSlide + 1));
+    koloHelpDialog?.addEventListener("click", event => {
+      if (event.target === koloHelpDialog) koloHelpDialog.close();
+    });
     document.getElementById("koloInfoTrigger")?.addEventListener("click", function() {
       const panel = document.getElementById("koloInfoPanel");
       if (panel) {
